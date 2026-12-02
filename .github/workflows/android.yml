@@ -1,29 +1,43 @@
 name: Android
 
-# One workflow for every build:
-# - pull_request: build natives (cached), unit tests, debug APKs, release R8 check.
-# - push to main: only refresh the native caches. Caches made in a pull request are
-#   not visible to release runs, so main must own them or every release builds cold.
-# - release / workflow_dispatch: signed release from cached natives, attached to the release.
-# The FlClash core and the three engine groups build in parallel; each is skipped on a cache hit.
+# Single unified workflow:
+# - workflow_dispatch (default publish_release=true): preflight -> parallel cached natives ->
+#   tests + signed release APKs/AAB + bytecode/ABI verification -> merge to main -> tag & GitHub Release.
+# - pull_request (non-release/* branches): cached natives -> unit tests, debug APKs, R8 check.
+# - push to main (native paths only): refresh native caches without triggering redundant full builds.
 
 on:
   pull_request:
   push:
     branches: [main]
-  release:
-    types: [published]
+    paths:
+      - 'scripts/build-flclash-core.sh'
+      - 'scripts/build-enginecore.py'
+      - 'scripts/build-tor-engine.sh'
+      - 'scripts/build-tor-transports.py'
+      - 'scripts/fetch-tor-input.py'
+      - 'scripts/build-amneziawg.py'
+      - 'native/**'
   workflow_dispatch:
     inputs:
-      release_tag:
-        description: Stable tag to publish from main after verification. Leave blank to build an artifact only.
-        type: string
+      publish_release:
+        description: Test, build signed APKs/AAB, merge branch into main, and publish GitHub Release. Uncheck for signed test artifacts only.
+        type: boolean
+        default: true
+      prerelease:
+        description: Mark the GitHub Release as a pre-release (also auto-enabled when versionName contains '-').
+        type: boolean
+        default: false
+      skip_merge:
+        description: Skip merging into main and publish the release directly from the selected branch.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: android-${{ github.workflow }}-${{ github.ref }}
+  group: android-${{ github.event_name == 'pull_request' && format('pr-{0}', github.head_ref) || format('{0}-{1}', github.event_name, github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -33,8 +47,102 @@ env:
   GRADLE_OPTS: -Dorg.gradle.logging.stacktrace=all
 
 jobs:
+  preflight:
+    name: Preflight release checks
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version_name: ${{ steps.meta.outputs.version_name }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      should_merge: ${{ steps.meta.outputs.should_merge }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Validate release metadata, secrets, tag, and mergeability
+        id: meta
+        env:
+          WHITEDNS_RELEASE_KEYSTORE_BASE64: ${{ secrets.WHITEDNS_RELEASE_KEYSTORE_BASE64 }}
+          WHITEDNS_RELEASE_STORE_PASSWORD: ${{ secrets.WHITEDNS_RELEASE_STORE_PASSWORD }}
+          WHITEDNS_RELEASE_KEY_ALIAS: ${{ secrets.WHITEDNS_RELEASE_KEY_ALIAS }}
+          WHITEDNS_RELEASE_KEY_PASSWORD: ${{ secrets.WHITEDNS_RELEASE_KEY_PASSWORD }}
+          WHITEDNS_PRIVATE_MIHOMO_SUBSCRIPTION_URL: ${{ secrets.WHITEDNS_PRIVATE_MIHOMO_SUBSCRIPTION_URL }}
+          PUBLISH_RELEASE: ${{ inputs.publish_release }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_SKIP_MERGE: ${{ inputs.skip_merge }}
+        run: |
+          : "${WHITEDNS_RELEASE_KEYSTORE_BASE64:?Missing WHITEDNS_RELEASE_KEYSTORE_BASE64}"
+          : "${WHITEDNS_RELEASE_STORE_PASSWORD:?Missing WHITEDNS_RELEASE_STORE_PASSWORD}"
+          : "${WHITEDNS_RELEASE_KEY_ALIAS:?Missing WHITEDNS_RELEASE_KEY_ALIAS}"
+          : "${WHITEDNS_RELEASE_KEY_PASSWORD:?Missing WHITEDNS_RELEASE_KEY_PASSWORD}"
+          : "${WHITEDNS_PRIVATE_MIHOMO_SUBSCRIPTION_URL:?Missing WHITEDNS_PRIVATE_MIHOMO_SUBSCRIPTION_URL}"
+          [[ "$WHITEDNS_PRIVATE_MIHOMO_SUBSCRIPTION_URL" == https://* ]] || {
+            echo "WHITEDNS_PRIVATE_MIHOMO_SUBSCRIPTION_URL must use HTTPS" >&2
+            exit 1
+          }
+
+          version_name="$(sed -n 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n 1)"
+          [[ -n "$version_name" ]] || {
+            echo "Unable to read versionName from app/build.gradle.kts" >&2
+            exit 1
+          }
+          release_tag="v${version_name}"
+
+          is_prerelease="false"
+          if [[ "$INPUT_PRERELEASE" == "true" || "$version_name" == *-* ]]; then
+            is_prerelease="true"
+          fi
+
+          should_merge="false"
+          if [[ "$PUBLISH_RELEASE" == "true" ]]; then
+            if [[ "$is_prerelease" == "false" && ! "$version_name" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "Stable versionName '$version_name' must match X.Y.Z (or check prerelease)" >&2
+              exit 1
+            fi
+
+            if git ls-remote --exit-code --tags origin "refs/tags/${release_tag}" >/dev/null 2>&1; then
+              echo "Release tag '${release_tag}' already exists on origin. Bump versionName first." >&2
+              exit 1
+            fi
+
+            if [[ "$GITHUB_REF" != "refs/heads/main" && "$INPUT_SKIP_MERGE" != "true" ]]; then
+              should_merge="true"
+              git fetch origin main
+              if [[ -n "$(git diff --name-only origin/main...HEAD -- .github/workflows/)" ]]; then
+                echo "This branch modifies .github/workflows/; GITHUB_TOKEN cannot push workflow changes to main. Merge workflow changes to main first or set skip_merge=true." >&2
+                exit 1
+              fi
+              if ! git merge-base --is-ancestor origin/main HEAD; then
+                git -c user.name="github-actions[bot]" \
+                    -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                    merge --no-commit --no-ff origin/main || {
+                  echo "Merging '${GITHUB_REF_NAME}' with main would produce conflicts. Resolve them first." >&2
+                  git merge --abort || true
+                  exit 1
+                }
+                git merge --abort || true
+              fi
+            fi
+          fi
+
+          {
+            echo "version_name=${version_name}"
+            echo "release_tag=${release_tag}"
+            echo "is_prerelease=${is_prerelease}"
+            echo "should_merge=${should_merge}"
+          } >> "$GITHUB_OUTPUT"
+
   core:
     name: FlClash core
+    needs: [preflight]
+    if: >-
+      always() &&
+      (github.event_name == 'push' ||
+       (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release/')) ||
+       (github.event_name == 'workflow_dispatch' && needs.preflight.result == 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -76,6 +184,12 @@ jobs:
 
   engines:
     name: Engines (${{ matrix.group }})
+    needs: [preflight]
+    if: >-
+      always() &&
+      (github.event_name == 'push' ||
+       (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release/')) ||
+       (github.event_name == 'workflow_dispatch' && needs.preflight.result == 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
@@ -139,10 +253,15 @@ jobs:
           path: ${{ matrix.outputs }}
 
   build:
-    name: ${{ github.event_name == 'pull_request' && 'Test and debug build' || 'Signed release' }}
-    needs: [core, engines]
+    name: ${{ github.event_name == 'pull_request' && 'Test and debug build' || 'Test and signed release' }}
+    needs: [preflight, core, engines]
     # A push to main only refreshes the native caches above.
-    if: github.event_name != 'push'
+    if: >-
+      always() &&
+      needs.core.result == 'success' &&
+      needs.engines.result == 'success' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release/')))
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -220,38 +339,13 @@ jobs:
           retention-days: 14
 
       - name: Configure release signing
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'workflow_dispatch'
         env:
           WHITEDNS_RELEASE_KEYSTORE_BASE64: ${{ secrets.WHITEDNS_RELEASE_KEYSTORE_BASE64 }}
-          WHITEDNS_PRIVATE_MIHOMO_SUBSCRIPTION_URL: ${{ secrets.WHITEDNS_PRIVATE_MIHOMO_SUBSCRIPTION_URL }}
-        run: |
-          : "${WHITEDNS_RELEASE_KEYSTORE_BASE64:?Missing WHITEDNS_RELEASE_KEYSTORE_BASE64}"
-          : "${WHITEDNS_PRIVATE_MIHOMO_SUBSCRIPTION_URL:?Missing WHITEDNS_PRIVATE_MIHOMO_SUBSCRIPTION_URL}"
-          [[ "$WHITEDNS_PRIVATE_MIHOMO_SUBSCRIPTION_URL" == https://* ]] || {
-            echo "WHITEDNS_PRIVATE_MIHOMO_SUBSCRIPTION_URL must use HTTPS" >&2
-            exit 1
-          }
-          printf '%s' "$WHITEDNS_RELEASE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/whitedns-release.jks"
+        run: printf '%s' "$WHITEDNS_RELEASE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/whitedns-release.jks"
 
-      - name: Validate release tag
-        if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
-        env:
-          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            [[ "$GITHUB_REF" == refs/heads/main && "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
-              echo "A stable release tag must be built from main" >&2
-              exit 1
-            }
-          fi
-          version_name="$(sed -n 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n 1)"
-          [[ "$RELEASE_TAG" == "v$version_name" ]] || {
-            echo "Release tag $RELEASE_TAG must match app version v$version_name" >&2
-            exit 1
-          }
-
-      - name: Build signed release
-        if: github.event_name != 'pull_request'
+      - name: Test and build signed release
+        if: github.event_name == 'workflow_dispatch'
         env:
           WHITEDNS_RELEASE_STORE_FILE: ${{ runner.temp }}/whitedns-release.jks
           WHITEDNS_RELEASE_STORE_PASSWORD: ${{ secrets.WHITEDNS_RELEASE_STORE_PASSWORD }}
@@ -259,14 +353,17 @@ jobs:
           WHITEDNS_RELEASE_KEY_PASSWORD: ${{ secrets.WHITEDNS_RELEASE_KEY_PASSWORD }}
           WHITEDNS_MIHOMO_SUBSCRIPTION_URL: ${{ vars.WHITEDNS_MIHOMO_SUBSCRIPTION_URL }}
           WHITEDNS_PRIVATE_MIHOMO_SUBSCRIPTION_URL: ${{ secrets.WHITEDNS_PRIVATE_MIHOMO_SUBSCRIPTION_URL }}
-        run: ./scripts/release.sh
+        run: |
+          ./gradlew compileDebugAndroidTestKotlin
+          ./scripts/release.sh
 
       - name: Verify release APKs
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'workflow_dispatch'
         env:
           WHITEDNS_PRIVATE_MIHOMO_SUBSCRIPTION_URL: ${{ secrets.WHITEDNS_PRIVATE_MIHOMO_SUBSCRIPTION_URL }}
         run: |
-          aapt="$ANDROID_HOME/build-tools/36.0.0/aapt"
+          aapt="$(find "$ANDROID_HOME/build-tools" -maxdepth 2 -name aapt | sort -V | tail -n 1)"
+          [[ -x "$aapt" ]] || { echo "aapt was not found under $ANDROID_HOME/build-tools" >&2; exit 1; }
           version_code="$(sed -n 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' app/build.gradle.kts | head -n 1)"
           abis=(universal armeabi-v7a arm64-v8a x86 x86_64)
           for offset in "${!abis[@]}"; do
@@ -291,7 +388,7 @@ jobs:
           fi
 
       - name: Upload signed release
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v7
         with:
           name: whitevpn-release-${{ github.run_id }}
@@ -299,27 +396,54 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  publish:
-    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && github.ref == 'refs/heads/main')
-    needs: build
+  merge_and_release:
+    name: Merge to main and publish release
+    needs: [preflight, build]
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_release
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - uses: actions/download-artifact@v5
         with:
           name: whitevpn-release-${{ github.run_id }}
           path: release
 
-      - name: Attach builds to GitHub release
+      - name: Merge branch into main
+        if: needs.preflight.outputs.should_merge == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          git checkout -B main origin/main
+          if ! git merge --ff-only "$GITHUB_SHA"; then
+            git merge --no-ff "$GITHUB_SHA" -m "Merge branch '${GITHUB_REF_NAME}' into main"
+          fi
+          git push origin main
+          echo "TARGET_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+
+      - name: Resolve release target
+        if: needs.preflight.outputs.should_merge != 'true'
+        run: echo "TARGET_SHA=$GITHUB_SHA" >> "$GITHUB_ENV"
+
+      - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+          RELEASE_TAG: ${{ needs.preflight.outputs.release_tag }}
+          IS_PRERELEASE: ${{ needs.preflight.outputs.is_prerelease }}
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            gh release create "$RELEASE_TAG" release/* --target "$GITHUB_SHA" --title "WhiteVPN $RELEASE_TAG" --generate-notes --latest
+          flags=(
+            --target "$TARGET_SHA"
+            --title "WhiteVPN $RELEASE_TAG"
+            --generate-notes
+          )
+          if [[ "$IS_PRERELEASE" == "true" ]]; then
+            flags+=(--prerelease)
           else
-            gh release upload "$RELEASE_TAG" release/* --clobber
+            flags+=(--latest)
           fi
+          gh release create "$RELEASE_TAG" release/* "${flags[@]}"
