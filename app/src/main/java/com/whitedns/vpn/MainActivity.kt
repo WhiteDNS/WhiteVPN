@@ -4268,7 +4268,6 @@ open class MainActivity : Activity() {
                     typeface = WhiteDnsBodyTypeface
                     setTextColor(TEXT_SECONDARY)
                     includeFontPadding = false
-                    maxLines = 2
                 },
                 LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -4661,6 +4660,9 @@ open class MainActivity : Activity() {
         )
         renderLocationSelection()
         renderConnectionSelection()
+        applyEngineSettingsPolicy(
+            buttonModel.state != VpnState.Starting && buttonModel.state != VpnState.Stopping,
+        )
     }
 
     private fun showConnectionTestingPage(
@@ -7091,7 +7093,10 @@ open class MainActivity : Activity() {
         }
         connectionOptionsPreferenceStore.saveFragments(settings)
         if (!enabled) fragmentErrorText.visibility = View.GONE
-        renderConnectionOptionsControls(settingsEnabled = true)
+        renderHomeFragmentRow()
+        applyEngineSettingsPolicy(
+            buttonModel.state != VpnState.Starting && buttonModel.state != VpnState.Stopping,
+        )
         if (previous != settings && (previous.enabled || settings.enabled)) reconnectForConnectionOptionChange()
     }
 
@@ -7169,7 +7174,9 @@ open class MainActivity : Activity() {
                 "ttl=${settings.fakeTtl ?: "default"} version=${settings.version ?: "default"} " +
                 "stack=${settings.ipStackMode ?: "default"}",
         )
-        renderConnectionOptionsControls(settingsEnabled = true)
+        applyEngineSettingsPolicy(
+            buttonModel.state != VpnState.Starting && buttonModel.state != VpnState.Stopping,
+        )
         if (previous.amneziaNoiseEnabled != enabled) reconnectForConnectionOptionChange()
     }
 
@@ -7248,26 +7255,29 @@ open class MainActivity : Activity() {
         startVpnService(Actions.RECONNECT)
     }
 
-    private fun renderConnectionOptionsControls(settingsEnabled: Boolean) {
+    private fun renderConnectionOptionsControls(
+        fragmentsEnabled: Boolean,
+        noiseEnabled: Boolean = fragmentsEnabled,
+    ) {
         if (!::amneziaNoiseCheckbox.isInitialized) return
         val options = connectionOptionsPreferenceStore.read()
         fragmentEnabledCheckbox.isChecked = options.fragments.enabled
-        fragmentEnabledCheckbox.isEnabled = settingsEnabled
-        fragmentSuggestionInput.isEnabled = settingsEnabled
+        fragmentEnabledCheckbox.isEnabled = fragmentsEnabled
+        fragmentSuggestionInput.isEnabled = fragmentsEnabled
         listOf(fragmentJsonInput, fragmentAlpnInput, fragmentCipherSuitesInput).forEach {
-            it.isEnabled = settingsEnabled
+            it.isEnabled = fragmentsEnabled
         }
-        fragmentApplyButton.isEnabled = settingsEnabled
-        fragmentResetButton.isEnabled = settingsEnabled
-        fragmentSettingsFields.alpha = if (settingsEnabled) 1f else 0.45f
+        fragmentApplyButton.isEnabled = fragmentsEnabled
+        fragmentResetButton.isEnabled = fragmentsEnabled
+        fragmentSettingsFields.alpha = if (fragmentsEnabled) 1f else 0.45f
         if (!fragmentJsonInput.hasFocus()) fragmentJsonInput.setText(options.fragments.rawJson)
         if (!fragmentAlpnInput.hasFocus()) fragmentAlpnInput.setText(options.fragments.alpn)
         if (!fragmentCipherSuitesInput.hasFocus()) {
             fragmentCipherSuitesInput.setText(options.fragments.cipherSuites)
         }
         amneziaNoiseCheckbox.isChecked = options.amneziaNoiseEnabled
-        amneziaNoiseCheckbox.isEnabled = settingsEnabled
-        val noiseFieldsEnabled = settingsEnabled && options.amneziaNoiseEnabled
+        amneziaNoiseCheckbox.isEnabled = noiseEnabled
+        val noiseFieldsEnabled = noiseEnabled && options.amneziaNoiseEnabled
         val noiseInputs = listOf(
             amneziaNoiseCountInput,
             amneziaNoiseMinSizeInput,
@@ -7750,24 +7760,7 @@ open class MainActivity : Activity() {
         val profile = selectedEngineForSettings()
         // A missing engine selection cannot silently expose Mihomo-only preferences.
         val kind = profile?.kind ?: EngineKind.OPENCONNECT.takeIf { EngineProfileStore(this).selectedEngineId() != null }
-        val subscriptionId = SubscriptionStore(this).readSelectedSubscriptionId()
-        val fixed = connectionSelectionPreferenceStore.readSelectedProfile(subscriptionId, connectionProfiles)
-        val candidates = fixed?.let(::listOf) ?: ConnectionTypeSelectionPolicy.filterProfiles(
-            connectionProfiles,
-            connectionSelectionPreferenceStore.readAutomaticTypes(subscriptionId, connectionProfiles),
-        )
-        val chain = connectionChainPreferenceStore.read()
-        val chainWireGuard = kind == null && chain.isActive && run {
-            val hops = listOf(chain.base, chain.after).filter { it.mode != ConnectionChainHopMode.Off }
-            val refs = hops.mapNotNull { it.profileRef }
-            val automatic = hops.any { it.mode == ConnectionChainHopMode.Automatic }
-            cachedConnectionChainPickerOptions(if (automatic) null else refs.map { it.subscriptionId }.toSet()).any { option ->
-                option.profile.type.equals("wireguard", true) && (automatic || refs.any {
-                    it.subscriptionId == option.subscriptionId && it.fingerprint == option.profile.fingerprint
-                })
-            }
-        }
-        val policy = EngineSettingsPolicy.forRoute(kind, chainWireGuard || candidates.any { it.type.equals("wireguard", true) })
+        val policy = EngineSettingsPolicy.forRoute(kind)
         fun gate(view: View, supported: Boolean) {
             view.isEnabled = idle && supported
             view.alpha = if (idle && supported) 1f else 0.45f
@@ -7776,7 +7769,10 @@ open class MainActivity : Activity() {
         if (::tlsIntegrityCheckbox.isInitialized) gate(tlsIntegrityCheckbox, policy.tlsIntegrity)
         // Automatic ECH only patches Mihomo proxies, like TLS integrity.
         if (::autoEchCheckbox.isInitialized) gate(autoEchCheckbox, policy.tlsIntegrity)
-        renderConnectionOptionsControls(idle && policy.mihomoNoise)
+        renderConnectionOptionsControls(
+            fragmentsEnabled = idle && policy.fragments,
+            noiseEnabled = idle && policy.mihomoNoise,
+        )
         if (::routingModeRow.isInitialized) gate(routingModeRow, policy.routing)
         if (::dnsPrivacyRow.isInitialized) gate(dnsPrivacyRow, policy.dns)
         if (::dnsPrivacyEndpointLayout.isInitialized) gate(dnsPrivacyEndpointLayout, policy.dns)

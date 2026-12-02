@@ -4,14 +4,14 @@ package com.whitedns.vpn
 internal data class EngineSettingsPolicy(
     val routing: Boolean, val dns: Boolean, val apps: Boolean, val sharing: Boolean,
     val proxy: Boolean, val chains: Boolean, val location: Boolean,
-    val fronting: Boolean, val tlsIntegrity: Boolean, val mihomoNoise: Boolean,
+    val fronting: Boolean, val tlsIntegrity: Boolean, val fragments: Boolean, val mihomoNoise: Boolean,
 ) {
     companion object {
-        fun forRoute(kind: EngineKind?, hasWireGuard: Boolean = true): EngineSettingsPolicy {
-            if (kind == null) return EngineSettingsPolicy(true, true, true, true, true, true, true, true, true, hasWireGuard)
+        fun forRoute(kind: EngineKind?): EngineSettingsPolicy {
+            if (kind == null) return EngineSettingsPolicy(true, true, true, true, true, true, true, true, true, true, true)
             val caps = EngineCapabilities.forKind(kind)
             return EngineSettingsPolicy(caps.destinationRules, caps.customDns, caps.appSplitTunnel, caps.lanSharing,
-                caps.proxyAccess, false, false, false, false, false)
+                caps.proxyAccess, false, false, false, false, false, false)
         }
     }
 }
