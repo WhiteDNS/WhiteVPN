@@ -6,8 +6,11 @@ FLCLASH_REPOSITORY="https://github.com/WhiteDNS/FlClash.git"
 MIHOMO_REPOSITORY="https://github.com/WhiteDNS/mihomo.git"
 FLCLASH_COMMIT="6631f476312c6b5da0418178f3d4c3f47ba2d52b"
 MIHOMO_COMMIT="deef0cffd2fdc136c30e5ed887b4f77fae6fa6c9"
-MIHOMO_VERSION="v1.19.34"
+MIHOMO_UPSTREAM_COMMIT="af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0"
+MIHOMO_MERGED_TREE="bb40a02d416275b36b63225ada054d0de3eb38f7"
+MIHOMO_VERSION="v1.19.35"
 MIHOMO_PATCH="${ROOT_DIR}/native/patches/mihomo-generator-compatibility.patch"
+AWG_PATCH="${ROOT_DIR}/native/patches/mihomo-amneziawg-v3.patch"
 OUT_JNI_DIR="${ROOT_DIR}/app/src/main/jniLibs"
 OUT_INCLUDE_DIR="${ROOT_DIR}/app/src/main/cpp/includes"
 VERSION_FILE="${OUT_JNI_DIR}/.mihomo-version"
@@ -16,7 +19,8 @@ VERSION_FILE="${OUT_JNI_DIR}/.mihomo-version"
 export GOTOOLCHAIN=go1.26.8
 API_LEVEL="${ANDROID_API_LEVEL:-26}"
 MIHOMO_PATCH_HASH="$(sha256sum "${MIHOMO_PATCH}")"
-CORE_BUILD_ID="${FLCLASH_COMMIT}-${MIHOMO_COMMIT}-${GOTOOLCHAIN}-${MIHOMO_PATCH_HASH%% *}"
+PAGE_SIZE_LDFLAGS="-Wl,-z,max-page-size=16384,-z,common-page-size=16384"
+CORE_BUILD_ID="16k-${FLCLASH_COMMIT}-${MIHOMO_MERGED_TREE}-${GOTOOLCHAIN}-${MIHOMO_PATCH_HASH%% *}-$(git hash-object "${AWG_PATCH}" "${ROOT_DIR}/scripts/prepare-mihomo-amneziawg.sh" | tr '\n' ':')"
 ABIS=("armeabi-v7a" "arm64-v8a" "x86" "x86_64")
 
 outputs_exist() {
@@ -61,7 +65,7 @@ if [[ "$(git -C "${SUBMODULE_DIR}" remote get-url origin)" != "${MIHOMO_REPOSITO
   exit 1
 fi
 
-git -C "${SUBMODULE_DIR}" fetch --depth 1 origin "${MIHOMO_COMMIT}"
+git -C "${SUBMODULE_DIR}" fetch --depth 96 origin "${MIHOMO_COMMIT}"
 git -C "${SUBMODULE_DIR}" checkout -q --detach FETCH_HEAD
 
 if [[ "$(git -C "${SUBMODULE_DIR}" rev-parse HEAD)" != "${MIHOMO_COMMIT}" ]]; then
@@ -69,7 +73,15 @@ if [[ "$(git -C "${SUBMODULE_DIR}" rev-parse HEAD)" != "${MIHOMO_COMMIT}" ]]; th
   exit 1
 fi
 
-git -C "${SUBMODULE_DIR}" apply --index "${MIHOMO_PATCH}"
+git -C "${SUBMODULE_DIR}" fetch --depth 96 https://github.com/MetaCubeX/mihomo.git "${MIHOMO_UPSTREAM_COMMIT}"
+merged_tree="$(git -C "${SUBMODULE_DIR}" merge-tree --write-tree HEAD "${MIHOMO_UPSTREAM_COMMIT}")"
+if [[ "${merged_tree}" != "${MIHOMO_MERGED_TREE}" ]]; then
+  echo "Unexpected source tree after merging upstream Mihomo into the WhiteDNS fork." >&2
+  exit 1
+fi
+git -C "${SUBMODULE_DIR}" read-tree --reset -u "${merged_tree}"
+
+sed 's/\r$//' "${MIHOMO_PATCH}" | git -C "${SUBMODULE_DIR}" apply --index
 if [[ "$(git -C "${SUBMODULE_DIR}" diff --cached --name-only -- config/whitevpn_policy.go)" != "config/whitevpn_policy.go" ]]; then
   echo "Mihomo compatibility patch did not modify the Android config policy." >&2
   exit 1
@@ -138,12 +150,15 @@ if ! command -v go >/dev/null 2>&1; then
   exit 1
 fi
 
+bash "${ROOT_DIR}/scripts/prepare-mihomo-amneziawg.sh" "${CORE_DIR}" "${AWG_PATCH}" "${BUILD_TMP_DIR}"
+MODFILE="${BUILD_TMP_DIR}/mihomo.mod"
+
 # FlClash's wrapper module must follow the dependency graph of the pinned
 # Mihomo replacement. The checkout is temporary, so keep it synchronized here.
 (
   cd "${CORE_DIR}"
-  go mod tidy
-  go mod verify
+  go mod tidy -modfile="${MODFILE}"
+  go mod verify -modfile="${MODFILE}"
 )
 
 read_local_property() {
@@ -239,9 +254,10 @@ build_abi() {
       ${goarm:+GOARM="${goarm}"} \
       GOCACHE="${GOCACHE:-${BUILD_TMP_DIR}/go-build-cache}" \
       CGO_ENABLED=1 \
+      CGO_LDFLAGS="${PAGE_SIZE_LDFLAGS}" \
       CC="${cc}" \
       CFLAGS="-O3 -Werror" \
-      go build \
+      go build -modfile="${MODFILE}" \
         -ldflags="-X github.com/metacubex/mihomo/constant.Version=${MIHOMO_VERSION} -w -s" \
         -tags=with_gvisor \
         -buildmode=c-shared \
@@ -258,7 +274,7 @@ build_abi() {
 # Exercise the policy and socket-cleanup regressions on the build host.
 (
   cd "${CORE_DIR}"
-  go test \
+  go test -modfile="${MODFILE}" \
     github.com/metacubex/mihomo/config \
     github.com/metacubex/mihomo/listener \
     github.com/metacubex/mihomo/adapter/outbound \

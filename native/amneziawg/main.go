@@ -56,5 +56,5 @@ func awgGetSocketV4(id int32) int32 { return -1 }
 //export awgGetSocketV6
 func awgGetSocketV6(id int32) int32 { return -1 }
 //export awgVersion
-func awgVersion() *C.char { return C.CString("AmneziaWG v3.1.20260814 / WhiteVPN protected worker") }
+func awgVersion() *C.char { return C.CString("AmneziaWG v3.1.20261221 / WhiteVPN protected worker") }
 func main() {}
