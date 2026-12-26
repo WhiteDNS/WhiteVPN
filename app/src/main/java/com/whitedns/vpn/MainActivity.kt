@@ -167,6 +167,8 @@ open class MainActivity : Activity() {
     private lateinit var dnsPrivacyPreferenceStore: DnsPrivacyPreferenceStore
     private lateinit var tlsIntegrityPreferenceStore: TlsIntegrityPreferenceStore
     private lateinit var connectionOptionsPreferenceStore: MihomoConnectionOptionsPreferenceStore
+    private lateinit var smartAdaptivePreferenceStore: SmartAdaptivePreferenceStore
+    private lateinit var filterNetDiagnosticsUi: FilterNetDiagnosticsUi
     private lateinit var connectionModePreferenceStore: ConnectionModePreferenceStore
     private lateinit var lanSharingPreferenceStore: LanSharingPreferenceStore
     private lateinit var connectionSelectionPreferenceStore: ConnectionSelectionPreferenceStore
@@ -237,6 +239,7 @@ open class MainActivity : Activity() {
     private var homeSubscriptionDivider: View? = null
     private lateinit var tlsIntegrityCheckbox: MaterialSwitch
     private lateinit var autoEchCheckbox: MaterialSwitch
+    private lateinit var smartAdaptiveCheckbox: MaterialSwitch
     private lateinit var alwaysOnStatusText: TextView
     private lateinit var fragmentEnabledCheckbox: MaterialSwitch
     private lateinit var fragmentSettingsFields: LinearLayout
@@ -354,6 +357,13 @@ open class MainActivity : Activity() {
         dnsPrivacyPreferenceStore = DnsPrivacyPreferenceStore(this)
         tlsIntegrityPreferenceStore = TlsIntegrityPreferenceStore(this)
         connectionOptionsPreferenceStore = MihomoConnectionOptionsPreferenceStore(this)
+        smartAdaptivePreferenceStore = SmartAdaptivePreferenceStore(this)
+        filterNetDiagnosticsUi = FilterNetDiagnosticsUi(
+            activity = this,
+            scope = activityScope,
+            palette = palette,
+            onSettingsApplied = { renderAdvancedControls() },
+        )
         connectionModePreferenceStore = ConnectionModePreferenceStore(this)
         lanSharingPreferenceStore = LanSharingPreferenceStore(this)
         connectionSelectionPreferenceStore = ConnectionSelectionPreferenceStore(this)
@@ -1427,7 +1437,17 @@ open class MainActivity : Activity() {
 
     private fun renderConnectionDetails(state: VpnState) {
         if (!::connectionDetailsText.isInitialized) return
-        connectionDetailsText.text = connectionDetails.takeIf { state == VpnState.Started }.orEmpty()
+        val recommendation = if (state is VpnState.Error) {
+            FilterNetNetworkCache.lastRecommendation.value
+        } else null
+        connectionDetailsText.text = when {
+            state == VpnState.Started -> connectionDetails
+            recommendation != null -> {
+                val persian = appLanguagePreferenceStore.read() == AppLanguage.Persian
+                "${recommendation.title(persian)} — ${recommendation.reason(persian)}"
+            }
+            else -> ""
+        }
         connectionDetailsText.visibility =
             if (connectionDetailsText.text.isNotBlank()) View.VISIBLE else View.GONE
         if (::dashboardChainText.isInitialized) {
@@ -1570,6 +1590,7 @@ open class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (::filterNetDiagnosticsUi.isInitialized) filterNetDiagnosticsUi.cancel()
         engineProfilesUi.dispose()
         delayFailureNetworkMonitor.stop()
         activityScope.cancel()
@@ -2414,6 +2435,28 @@ open class MainActivity : Activity() {
         )
         testingSettings.addView(
             connectionTestPanel,
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) },
+        )
+        connectionSettings.addView(
+            advancedSectionLabel(getString(R.string.smart_adaptive_section)),
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(24) },
+        )
+        val smartAdaptivePanel = advancedSettingsPanel()
+        smartAdaptiveCheckbox = MaterialSwitch(this).apply {
+            isChecked = smartAdaptivePreferenceStore.read().enabled
+            contentDescription = getString(R.string.smart_adaptive_title)
+            setOnClickListener { saveSmartAdaptiveEnabled(isChecked) }
+        }
+        smartAdaptivePanel.addView(
+            advancedToggleRow(
+                title = getString(R.string.smart_adaptive_title),
+                detail = getString(R.string.smart_adaptive_description),
+                toggle = smartAdaptiveCheckbox,
+            ),
+            LinearLayout.LayoutParams(-1, -2),
+        )
+        connectionSettings.addView(
+            smartAdaptivePanel,
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) },
         )
         connectionSettings.addView(
@@ -3558,6 +3601,12 @@ open class MainActivity : Activity() {
             R.string.settings_category_connections_detail,
             connectionSettings,
         )
+        addCategory(
+            R.string.filternet_category_title,
+            R.string.filternet_category_detail,
+            filterNetDiagnosticsUi.buildView(),
+            onOpen = { filterNetDiagnosticsUi.onOpened() },
+        )
         openFragmentSettingsPage = {
             showCategory(R.string.settings_category_connections, connectionSettings)
             scrollView.post {
@@ -3744,6 +3793,7 @@ open class MainActivity : Activity() {
                     val cleared = SubscriptionStore(this@MainActivity).clearConnectionDelayRecords()
                     WhiteDnsScanStateStore(this@MainActivity).clearConnectionHints()
                     CleanIpCache(this@MainActivity).clear()
+                    FilterNetNetworkCache.clearAll(this@MainActivity)
                     ConnectionDelayTestState.clearResults()
                     val repository = ConfigRepository(this@MainActivity)
                     var failures = 0
@@ -6977,6 +7027,13 @@ open class MainActivity : Activity() {
         reconnectForConnectionOptionChange()
     }
 
+    private fun saveSmartAdaptiveEnabled(enabled: Boolean) {
+        if (smartAdaptivePreferenceStore.read().enabled == enabled) return
+        smartAdaptivePreferenceStore.saveEnabled(enabled)
+        DiagnosticLogger.info(this, "activity.smartAdaptive.saved", "enabled=$enabled")
+        reconnectForConnectionOptionChange()
+    }
+
     private fun saveLanSharingEnabled(enabled: Boolean) {
         if (lanSharingPreferenceStore.read().enabled == enabled) return
         lanSharingPreferenceStore.saveEnabled(enabled)
@@ -7848,6 +7905,10 @@ open class MainActivity : Activity() {
             autoEchCheckbox.isChecked = connectionOptionsPreferenceStore.read().autoEch
             autoEchCheckbox.isEnabled = settingsEnabled
         }
+        if (::smartAdaptiveCheckbox.isInitialized) {
+            smartAdaptiveCheckbox.isChecked = smartAdaptivePreferenceStore.read().enabled
+            smartAdaptiveCheckbox.isEnabled = settingsEnabled
+        }
         renderConnectionOptionsControls(settingsEnabled)
         renderLanSharingControls(settingsEnabled)
         renderChainSettingsPage?.invoke()
@@ -8034,6 +8095,7 @@ open class MainActivity : Activity() {
         updateSplitTunnelControlsEnabled?.invoke(settingsEnabled)
         if (::tlsIntegrityCheckbox.isInitialized) tlsIntegrityCheckbox.isEnabled = settingsEnabled
         if (::autoEchCheckbox.isInitialized) autoEchCheckbox.isEnabled = settingsEnabled
+        if (::smartAdaptiveCheckbox.isInitialized) smartAdaptiveCheckbox.isEnabled = settingsEnabled
         renderConnectionOptionsControls(settingsEnabled)
         renderLanSharingControls(settingsEnabled)
         renderChainSettingsPage?.invoke()
