@@ -591,4 +591,6 @@
     <string name="filternet_credit">Powered by FilterNet v2.5.1 (MIT License) · github.com/v7lthronyx1/filternet</string>
     <string name="filternet_partial_badge">Partial (timeout)</string>
     <string name="filternet_no_report">Run a quick scan or full diagnosis to inspect this network.</string>
+    <string name="filternet_engine_vpn_notice">A standalone engine VPN (e.g. Psiphon/Tor/AmneziaWG) is currently active. Disconnect it before scanning for accurate raw ISP results.</string>
+    <string name="filternet_speed_comparison">Speed: Domestic %1$s Mbps (%2$s ms) · International %3$s Mbps (%4$s ms)</string>
 </resources>

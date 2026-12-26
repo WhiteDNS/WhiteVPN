@@ -1889,7 +1889,8 @@ class WhiteDnsVpnService : VpnService() {
         val report = FilterNetEngine.runPreflight(
             context = this,
             networkFingerprint = networkFp,
-            interfaceName = candidate?.name.orEmpty(),
+            interfaceName = "",
+            localDns = candidate.primaryIpv4DnsOrEmpty(),
             region = settings.region,
             lang = lang,
             timeoutMs = FilterNetEngine.DEFAULT_PREFLIGHT_TIMEOUT_MS,
@@ -1916,10 +1917,13 @@ class WhiteDnsVpnService : VpnService() {
         allowCleanIpRescue: Boolean,
         quickSpeedRequested: Boolean,
     ): Pair<StartedMihomoRuntime, String?> {
+        val hasCachedCleanIps = allowCleanIpRescue &&
+            preferences.frontingIps.isEmpty() &&
+            cachedTopIpCandidatePlan(profiles, exclusion.endpoint) != null
         val stages = FilterNetAdaptationPolicy.buildEscalationPlan(
             report = preflightReport,
             basePreferences = preferences,
-            allowCleanIpRescue = allowCleanIpRescue,
+            allowCleanIpRescue = hasCachedCleanIps,
         )
         var lastFailure: Throwable? = null
         stages.forEachIndexed { index, stage ->
@@ -1959,6 +1963,7 @@ class WhiteDnsVpnService : VpnService() {
                         availableProfiles = availableProfiles,
                         excludedProfileFingerprint = exclusion.profileFingerprint,
                         quickSpeedRequested = quickSpeedRequested && index == 0,
+                        skipFragmentStartupFallback = true,
                     )
                 }
                 DiagnosticLogger.info(
@@ -2069,6 +2074,7 @@ class WhiteDnsVpnService : VpnService() {
         availableProfiles: List<ConnectionProfile>,
         excludedProfileFingerprint: String = "",
         quickSpeedRequested: Boolean = false,
+        skipFragmentStartupFallback: Boolean = false,
     ): StartedMihomoRuntime {
         return startMihomoRuntimeAttempt(
             snapshot = snapshot,
@@ -2080,6 +2086,7 @@ class WhiteDnsVpnService : VpnService() {
             availableProfiles = availableProfiles,
             excludedProfileFingerprint = excludedProfileFingerprint,
             quickSpeedRequested = quickSpeedRequested,
+            skipFragmentStartupFallback = skipFragmentStartupFallback,
         )
     }
 
@@ -2409,6 +2416,7 @@ class WhiteDnsVpnService : VpnService() {
         availableProfiles: List<ConnectionProfile>,
         excludedProfileFingerprint: String = "",
         quickSpeedRequested: Boolean = false,
+        skipFragmentStartupFallback: Boolean = false,
     ): StartedMihomoRuntime {
         val dpiBypassEnabled = forcedProxyName == null && preferences.dpiBypassEnabled
         val request = SessionPlanRequest(
@@ -2481,7 +2489,11 @@ class WhiteDnsVpnService : VpnService() {
             }
         }
 
-        val variants = MihomoConnectionOptionsPolicy.startupVariants(preferences.connectionOptions)
+        val variants = if (skipFragmentStartupFallback) {
+            listOf("adaptive" to preferences.connectionOptions)
+        } else {
+            MihomoConnectionOptionsPolicy.startupVariants(preferences.connectionOptions)
+        }
         var failure: Throwable? = null
         variants.forEachIndexed { index, (name, options) ->
             try {

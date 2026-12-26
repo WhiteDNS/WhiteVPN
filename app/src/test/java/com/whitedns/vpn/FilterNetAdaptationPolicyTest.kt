@@ -120,18 +120,43 @@ class FilterNetAdaptationPolicyTest {
     @Test
     fun antiFragTrapNeverEnablesFragmentInEscalationPlan() {
         val rep = reportOf(
-            severity = "CRITICAL",
+            severity = "EXTREME",
             sniReset = true,
             antiFragTrap = true,
             dnsSpoofed = true,
             workingDoh = listOf("https://9.9.9.9/dns-query"),
         )
+        assertTrue(rep.summary.isCritical)
+        assertTrue(rep.summary.isSevere)
         val plan = FilterNetAdaptationPolicy.buildEscalationPlan(rep, basePrefs(fragmentsEnabled = true))
         assertTrue(plan.isNotEmpty())
         assertTrue(plan.none { it.preferences.connectionOptions.fragments.enabled })
         assertEquals(
             "tor_snowflake",
             FilterNetAdaptationPolicy.recommendEmergencyEngine(rep)?.engineId,
+        )
+    }
+
+    @Test
+    fun antiFragTrapWithConfirmedMicroSplitAddsMicroSplitAsStageTwo() {
+        val validated = MihomoConnectionOptionsPolicy.parseFragmentJson(
+            FilterNetAdaptationPolicy.MICRO_SPLIT_FRAGMENT_JSON,
+        )
+        assertEquals(1, validated.stages.size)
+
+        val rep = reportOf(
+            severity = "EXTREME",
+            sniReset = true,
+            antiFragTrap = true,
+            bestEvasion = "tls_header_micro_split",
+        )
+        val plan = FilterNetAdaptationPolicy.buildEscalationPlan(rep, basePrefs(fragmentsEnabled = true))
+        assertFalse(plan[0].preferences.connectionOptions.fragments.enabled)
+        assertEquals(AdaptiveEscalationKind.AggressiveFragmentRescue, plan[1].kind)
+        assertTrue(plan[1].preferences.connectionOptions.fragments.enabled)
+        assertEquals(
+            FilterNetAdaptationPolicy.MICRO_SPLIT_FRAGMENT_JSON,
+            plan[1].preferences.connectionOptions.fragments.rawJson,
         )
     }
 

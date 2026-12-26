@@ -60,10 +60,12 @@ data class FilterNetSummary(
 
     val isSevere: Boolean
         get() = censorshipSeverity.equals("HIGH", ignoreCase = true) ||
+            censorshipSeverity.equals("EXTREME", ignoreCase = true) ||
             censorshipSeverity.equals("CRITICAL", ignoreCase = true)
 
     val isCritical: Boolean
-        get() = censorshipSeverity.equals("CRITICAL", ignoreCase = true)
+        get() = censorshipSeverity.equals("EXTREME", ignoreCase = true) ||
+            censorshipSeverity.equals("CRITICAL", ignoreCase = true)
 
     val isClean: Boolean
         get() = rootCauseVerdict == "CLEAN_UNFILTERED_CONNECTION" ||
@@ -109,6 +111,10 @@ data class FilterNetReport(
     val isPartial: Boolean = false,
     val capturedAtEpochMs: Long = 0L,
     val networkFingerprint: String = "",
+    val domesticDownloadMbps: Double = 0.0,
+    val internationalDownloadMbps: Double = 0.0,
+    val domesticPingMs: Double = 0.0,
+    val internationalPingMs: Double = 0.0,
 ) {
     fun shortDiagnosticLine(): String {
         val flags = buildList {
@@ -167,6 +173,11 @@ object FilterNetJsonParser {
         val summaryObj = reportObj.optJSONObject("summary") ?: JSONObject()
         val protocolsObj = reportObj.optJSONObject("protocols") ?: JSONObject()
         val cfObj = reportObj.optJSONObject("cloudflare_https") ?: JSONObject()
+        val speedObj = reportObj.optJSONObject("speedtest") ?: JSONObject()
+        val domSpeedObj = speedObj.optJSONObject("domestic") ?: JSONObject()
+        val intlSpeedObj = speedObj.optJSONObject("international") ?: JSONObject()
+        val domTierObj = speedObj.optJSONObject("domestic_tier") ?: JSONObject()
+        val extTierObj = speedObj.optJSONObject("foreign_tier") ?: JSONObject()
 
         val summary = FilterNetSummary(
             rootCauseVerdict = summaryObj.optString("root_cause_verdict", "UNKNOWN"),
@@ -235,7 +246,7 @@ object FilterNetJsonParser {
             lang = reportObj.optString("lang", "fa"),
             sourceIp = reportObj.optString("source_ip", "default"),
             cloudflareHttpsOk = cfObj.optBoolean("ok", false),
-            cloudflareHttpsStatus = cfObj.optInt("status", 0),
+            cloudflareHttpsStatus = cfObj.optInt("http_code", cfObj.optInt("status", 0)),
             summary = summary,
             protocols = protocols,
             rawReportJson = reportObj.toString(),
@@ -243,6 +254,10 @@ object FilterNetJsonParser {
             isPartial = isPartial,
             capturedAtEpochMs = capturedAtEpochMs,
             networkFingerprint = networkFingerprint,
+            domesticDownloadMbps = domSpeedObj.optDouble("download_mbps", 0.0).takeIf { !it.isNaN() } ?: 0.0,
+            internationalDownloadMbps = intlSpeedObj.optDouble("download_mbps", 0.0).takeIf { !it.isNaN() } ?: 0.0,
+            domesticPingMs = domTierObj.optDouble("median_ms", 0.0).takeIf { !it.isNaN() } ?: 0.0,
+            internationalPingMs = extTierObj.optDouble("median_ms", 0.0).takeIf { !it.isNaN() } ?: 0.0,
         )
     }
 
@@ -291,4 +306,16 @@ class SmartAdaptivePreferenceStore(context: Context) {
         private const val KEY_REGION = "region"
         private const val KEY_ALLOW_CLEAN_IP_RESCUE = "allow_clean_ip_rescue"
     }
+}
+
+internal fun DefaultNetworkCandidate?.primaryIpv4DnsOrEmpty(): String {
+    if (this == null) return ""
+    val ipv4Regex = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")
+    return dnsServers
+        .asSequence()
+        .map { it.trim() }
+        .filterNot { it.startsWith("[") }
+        .map { it.substringBefore(":") }
+        .firstOrNull { ip -> ipv4Regex.matches(ip) && !ip.startsWith("127.") }
+        .orEmpty()
 }

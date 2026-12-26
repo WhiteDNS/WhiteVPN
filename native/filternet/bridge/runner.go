@@ -27,6 +27,7 @@ type ScanRequest struct {
 	RedactIP       bool   `json:"redactIp"`
 	TimeoutMs      int64  `json:"timeoutMs"`
 	InterfaceName  string `json:"interfaceName"`
+	LocalDNS       string `json:"localDns"`
 	OutputHTMLPath string `json:"outputHtmlPath"`
 	CacheDir       string `json:"cacheDir"`
 	OperatorLabel  string `json:"operatorLabel"`
@@ -133,15 +134,24 @@ func (m *Manager) RunScan(
 		lang = "fa"
 	}
 	regionBytes, resolvedRegion := regions.Load(req.Region)
+	regionBytes = injectLocalDNS(regionBytes, req.LocalDNS)
+
+	// Android 11+ SELinux forbids netlink interface enumeration (net.InterfaceByName)
+	// and SO_BINDTODEVICE inside unprivileged app processes. Sockets already bypass
+	// the VPN TUN via SocketProtector (VpnService.protect) and use the physical route.
+	ifaceName := strings.TrimSpace(req.InterfaceName)
+	if runtime.GOOS == "android" {
+		ifaceName = ""
+	}
 
 	timeout := time.Duration(req.TimeoutMs) * time.Millisecond
 	if timeout <= 0 {
 		if req.Preflight {
 			timeout = 4500 * time.Millisecond
 		} else if req.Quick {
-			timeout = 25 * time.Second
+			timeout = 30 * time.Second
 		} else {
-			timeout = 60 * time.Second
+			timeout = 75 * time.Second
 		}
 	}
 
@@ -159,7 +169,7 @@ func (m *Manager) RunScan(
 		Region:            resolvedRegion,
 		RegionConfigJSON:  regionBytes,
 		CacheDir:          req.CacheDir,
-		InterfaceName:     req.InterfaceName,
+		InterfaceName:     ifaceName,
 		RedactIP:          req.RedactIP,
 		Quick:             req.Quick || req.Preflight,
 		SkipSpeedtest:     req.SkipSpeedtest || req.Preflight,
@@ -295,4 +305,43 @@ func runPreflight(ctx context.Context, opts filternet.Options) (*filternet.Repor
 	mu.Unlock()
 	emit("done", 100, "Pre-flight complete")
 	return rep, partial, nil
+}
+
+func injectLocalDNS(regionBytes []byte, localDNS string) []byte {
+	trimmed := strings.TrimSpace(localDNS)
+	if trimmed == "" || len(regionBytes) == 0 {
+		return regionBytes
+	}
+	parsed := net.ParseIP(trimmed)
+	if parsed == nil || parsed.To4() == nil || parsed.IsLoopback() {
+		return regionBytes
+	}
+	ip4 := parsed.To4().String()
+	rc, err := filternet.ParseRegionConfig(regionBytes)
+	if err != nil {
+		return regionBytes
+	}
+	rc.ExtraDNSProbes = append(rc.ExtraDNSProbes,
+		filternet.DNSProbeSpec{
+			Key:    "android_isp_dns_x",
+			Server: ip4,
+			Port:   53,
+			Proto:  "udp",
+			Domain: "x.com",
+			QType:  1,
+		},
+		filternet.DNSProbeSpec{
+			Key:    "android_isp_dns_https_rr",
+			Server: ip4,
+			Port:   53,
+			Proto:  "udp",
+			Domain: "cloudflare.com",
+			QType:  65,
+		},
+	)
+	updated, mErr := json.Marshal(rc)
+	if mErr != nil {
+		return regionBytes
+	}
+	return updated
 }

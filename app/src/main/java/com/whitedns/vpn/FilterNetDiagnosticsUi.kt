@@ -36,8 +36,10 @@ internal class FilterNetDiagnosticsUi(
     private val networkMonitor = DefaultNetworkMonitor(activity)
     private var scanJob: Job? = null
     private var currentReport: FilterNetReport? = FilterNetNetworkCache.latestReport.value
+    private var activeRegions: List<String> = FilterNetJsonParser.DEFAULT_REGIONS.map { it.uppercase() }
 
     private lateinit var regionInput: MaterialAutoCompleteTextView
+    private lateinit var engineVpnNoticeText: TextView
     private lateinit var quickButton: MaterialButton
     private lateinit var fullButton: MaterialButton
     private lateinit var cancelButton: MaterialButton
@@ -90,17 +92,36 @@ internal class FilterNetDiagnosticsUi(
         val introPanel = panel()
         introPanel.addView(bodyText(activity.getString(R.string.filternet_intro)))
 
-        val regionOptions = FilterNetJsonParser.DEFAULT_REGIONS.map { code ->
-            code.uppercase()
+        engineVpnNoticeText = bodyText(
+            activity.getString(R.string.filternet_engine_vpn_notice),
+            palette.amber,
+            12f,
+        ).apply {
+            visibility = View.GONE
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(palette.background)
+                setStroke(dp(1), palette.amber)
+            }
         }
+        introPanel.addView(
+            engineVpnNoticeText,
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) },
+        )
+
         val selectedRegion = adaptiveStore.read().region.uppercase()
         regionInput = MaterialAutoCompleteTextView(activity).apply {
             inputType = 0
-            setAdapter(ArrayAdapter(activity, android.R.layout.simple_list_item_1, regionOptions))
-            setText(if (selectedRegion in regionOptions) selectedRegion else "IR", false)
+            setAdapter(ArrayAdapter(activity, android.R.layout.simple_list_item_1, activeRegions))
+            setText(if (selectedRegion in activeRegions) selectedRegion else "IR", false)
             setTextColor(palette.textPrimary)
-            setOnItemClickListener { _, _, position, _ ->
-                adaptiveStore.saveRegion(regionOptions[position].lowercase())
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            setOnItemClickListener { parent, _, position, _ ->
+                val chosen = parent.getItemAtPosition(position)?.toString()?.trim().orEmpty()
+                if (chosen.isNotEmpty()) {
+                    adaptiveStore.saveRegion(chosen.lowercase())
+                }
             }
             isFocusable = true
         }
@@ -108,7 +129,12 @@ internal class FilterNetDiagnosticsUi(
             hint = activity.getString(R.string.filternet_region_label)
             endIconMode = TextInputLayout.END_ICON_DROPDOWN_MENU
             boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
+            boxBackgroundColor = palette.background
             boxStrokeColor = palette.teal
+            boxStrokeWidth = dp(1)
+            boxStrokeWidthFocused = dp(1)
+            defaultHintTextColor = ColorStateList.valueOf(palette.textSecondary)
+            setBoxCornerRadii(dp(10).toFloat(), dp(10).toFloat(), dp(10).toFloat(), dp(10).toFloat())
             addView(regionInput)
         }
         introPanel.addView(
@@ -199,6 +225,7 @@ internal class FilterNetDiagnosticsUi(
     }
 
     fun onOpened() {
+        updateEngineVpnNotice()
         val latest = FilterNetNetworkCache.latestReport.value
         if (latest != null) {
             currentReport = latest
@@ -207,9 +234,19 @@ internal class FilterNetDiagnosticsUi(
         scope.launch {
             val regions = FilterNetEngine.listRegions().map { it.uppercase() }
             if (::regionInput.isInitialized && regions.isNotEmpty()) {
-                regionInput.setAdapter(ArrayAdapter(activity, android.R.layout.simple_list_item_1, regions))
+                activeRegions = regions
+                val saved = adaptiveStore.read().region.uppercase()
+                regionInput.setAdapter(ArrayAdapter(activity, android.R.layout.simple_list_item_1, activeRegions))
+                regionInput.setText(if (saved in activeRegions) saved else "IR", false)
             }
         }
+    }
+
+    private fun updateEngineVpnNotice() {
+        if (!::engineVpnNoticeText.isInitialized) return
+        val standaloneActive = EngineProfileStore(activity).selectedEngineId() != null &&
+            currentVpnServiceState == VpnState.Started
+        engineVpnNoticeText.visibility = if (standaloneActive) View.VISIBLE else View.GONE
     }
 
     fun cancel() {
@@ -236,12 +273,13 @@ internal class FilterNetDiagnosticsUi(
                     networkFingerprint = fp,
                     quick = quick,
                     skipSpeedtest = quick,
-                    interfaceName = candidate?.name.orEmpty(),
+                    interfaceName = "",
+                    localDns = candidate.primaryIpv4DnsOrEmpty(),
                     region = region,
                     lang = lang,
                     onProgress = { progress ->
                         activity.runOnUiThread {
-                            if (::progressBar.isInitialized) {
+                            if (!activity.isFinishing && !activity.isDestroyed && ::progressBar.isInitialized) {
                                 progressBar.progress = progress.percent
                                 progressText.text = "${stageLabel(progress.stage)} (${progress.percent}%)"
                             }
@@ -294,8 +332,8 @@ internal class FilterNetDiagnosticsUi(
         val persian = isPersian()
         val s = report.summary
         val severityColor = when (s.censorshipSeverity.uppercase()) {
-            "CRITICAL", "HIGH" -> palette.red
-            "MEDIUM" -> palette.amber
+            "EXTREME", "CRITICAL", "HIGH" -> palette.red
+            "MODERATE", "MEDIUM" -> palette.amber
             else -> palette.teal
         }
 
@@ -336,6 +374,19 @@ internal class FilterNetDiagnosticsUi(
             bodyText(headline, palette.textPrimary, 14f),
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) },
         )
+        if (report.domesticDownloadMbps > 0.0 || report.internationalDownloadMbps > 0.0) {
+            val speedLine = activity.getString(
+                R.string.filternet_speed_comparison,
+                String.format(java.util.Locale.US, "%.1f", report.domesticDownloadMbps),
+                String.format(java.util.Locale.US, "%.0f", report.domesticPingMs),
+                String.format(java.util.Locale.US, "%.1f", report.internationalDownloadMbps),
+                String.format(java.util.Locale.US, "%.0f", report.internationalPingMs),
+            )
+            verdictPanel.addView(
+                bodyText(speedLine, palette.textSecondary, 12f),
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) },
+            )
+        }
         resultContainer.addView(verdictPanel, LinearLayout.LayoutParams(-1, -2))
 
         val layersPanel = panel()

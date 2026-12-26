@@ -17,8 +17,8 @@ import kotlin.coroutines.resumeWithException
 
 object FilterNetEngine {
     const val DEFAULT_PREFLIGHT_TIMEOUT_MS = 4_500L
-    const val QUICK_SCAN_TIMEOUT_MS = 25_000L
-    const val FULL_SCAN_TIMEOUT_MS = 65_000L
+    const val QUICK_SCAN_TIMEOUT_MS = 30_000L
+    const val FULL_SCAN_TIMEOUT_MS = 75_000L
 
     suspend fun listRegions(): List<String> = withContext(Dispatchers.IO) {
         runCatching {
@@ -38,6 +38,7 @@ object FilterNetEngine {
         context: Context,
         networkFingerprint: String,
         interfaceName: String = "",
+        localDns: String = "",
         region: String = "ir",
         lang: String = "fa",
         timeoutMs: Long = DEFAULT_PREFLIGHT_TIMEOUT_MS,
@@ -52,7 +53,9 @@ object FilterNetEngine {
             .put("lang", normalizeLang(lang))
             .put("redactIp", true)
             .put("timeoutMs", timeoutMs)
-            .put("interfaceName", interfaceName)
+            // Always leave interfaceName empty on Android: SELinux blocks netlink/SO_BINDTODEVICE.
+            .put("interfaceName", "")
+            .put("localDns", localDns)
             .put("cacheDir", File(context.cacheDir, "filternet_regions").absolutePath)
 
         val result = withTimeoutOrNull(timeoutMs + 1_500L) {
@@ -79,6 +82,7 @@ object FilterNetEngine {
         quick: Boolean,
         skipSpeedtest: Boolean = quick,
         interfaceName: String = "",
+        localDns: String = "",
         region: String = "ir",
         lang: String = "fa",
         onProgress: ((FilterNetProgress) -> Unit)? = null,
@@ -101,10 +105,12 @@ object FilterNetEngine {
                 .put("lang", normalizeLang(lang))
                 .put("redactIp", true)
                 .put("timeoutMs", timeoutMs)
-                .put("interfaceName", interfaceName)
+                // Always leave interfaceName empty on Android: SELinux blocks netlink/SO_BINDTODEVICE.
+                .put("interfaceName", "")
+                .put("localDns", localDns)
                 .put("cacheDir", File(context.cacheDir, "filternet_regions").absolutePath)
 
-            val response = invokeCoreAction("filternetScan", payload.toString(), timeoutMs + 5_000L)
+            val response = invokeCoreAction("filternetScan", payload.toString(), timeoutMs + 15_000L)
             val envelopeJson = response.optString("data")
             val report = FilterNetJsonParser.parseEnvelope(
                 envelopeJson = envelopeJson,

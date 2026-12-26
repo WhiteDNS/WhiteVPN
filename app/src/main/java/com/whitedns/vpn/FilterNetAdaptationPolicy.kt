@@ -96,6 +96,22 @@ object FilterNetAdaptationPolicy {
     const val DOT_CLOUDFLARE = "tls://1.1.1.1:853"
     const val DOT_ADGUARD = "tls://94.140.14.14:853"
 
+    val MICRO_SPLIT_FRAGMENT_JSON: String = """
+        {
+          "tcp": [
+            {
+              "type": "fragment",
+              "settings": {
+                "packets": "tlshello",
+                "lengths": ["1-5"],
+                "delays": ["5-15"],
+                "maxSplit": "256"
+              }
+            }
+          ]
+        }
+    """.trimIndent()
+
     internal fun computeTuning(report: FilterNetReport?): AdaptiveSessionTuning {
         if (report == null) return AdaptiveSessionTuning()
         val s = report.summary
@@ -142,7 +158,35 @@ object FilterNetAdaptationPolicy {
         val primaryPreset = MihomoConnectionOptionsPolicy.fragmentSuggestionIndex(
             primaryPrefs.connectionOptions.fragments.rawJson,
         )
-        if (!antiFragTrap && (!primaryPrefs.connectionOptions.fragments.enabled || primaryPreset != 4)) {
+        val microSplitConfirmed = report?.summary?.let { sum ->
+            sum.bestEvasionMethod.equals("tls_header_micro_split", ignoreCase = true) ||
+                sum.workingEvasions.any { ev ->
+                    val low = ev.lowercase(Locale.US)
+                    low == "split_5b" || low == "rec_hdr_split" || low == "split_2b"
+                }
+        } == true
+        if (antiFragTrap && microSplitConfirmed) {
+            val microPrefs = primaryPrefs.copy(
+                connectionOptions = primaryPrefs.connectionOptions.copy(
+                    autoEch = false,
+                    fragments = primaryPrefs.connectionOptions.fragments.copy(
+                        enabled = true,
+                        safe = true,
+                        rawJson = MICRO_SPLIT_FRAGMENT_JSON,
+                        alpn = MihomoConnectionOptionsPolicy.DEFAULT_FRAGMENT_ALPN,
+                        cipherSuites = MihomoConnectionOptionsPolicy.DEFAULT_FRAGMENT_CIPHER_SUITES,
+                    ),
+                ),
+                deprioritizeUdpProxies = true,
+                preferPort443Only = tuning.preferPort443Only,
+            )
+            stages += AdaptiveEscalationStage(
+                kind = AdaptiveEscalationKind.AggressiveFragmentRescue,
+                preferences = microPrefs,
+                deprioritizeUdpProxies = true,
+                preferPort443Only = tuning.preferPort443Only,
+            )
+        } else if (!antiFragTrap && (!primaryPrefs.connectionOptions.fragments.enabled || primaryPreset != 4)) {
             val tightPreset = MihomoConnectionOptionsPolicy.FRAGMENT_SUGGESTIONS[4]
             val aggressivePrefs = primaryPrefs.copy(
                 connectionOptions = primaryPrefs.connectionOptions.copy(
@@ -312,7 +356,7 @@ object FilterNetAdaptationPolicy {
                 index++
                 continue
             }
-            if (section == "proxy-groups" && line.trimStart().startsWith("proxies:") && indent == 4) {
+            if (section == "proxy-groups" && line.trimStart() == "proxies:" && indent in setOf(2, 4)) {
                 output += line
                 index++
                 val items = mutableListOf<String>()
@@ -320,7 +364,7 @@ object FilterNetAdaptationPolicy {
                     val item = lines[index]
                     val itemTrim = item.trimStart()
                     val itemIndent = item.indexOfFirst { !it.isWhitespace() }
-                    if (itemTrim.startsWith("- ") && itemIndent >= 6) {
+                    if (itemTrim.startsWith("- ") && itemIndent > indent) {
                         items += item
                         index++
                     } else {

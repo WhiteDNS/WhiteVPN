@@ -590,4 +590,6 @@
     <string name="filternet_credit">مبتنی بر FilterNet v2.5.1 (لایسنس MIT) · github.com/v7lthronyx1/filternet</string>
     <string name="filternet_partial_badge">نتیجه ناقص (زمان پایان یافت)</string>
     <string name="filternet_no_report">برای بررسی این شبکه، اسکن سریع یا عیب‌یابی کامل را اجرا کنید.</string>
+    <string name="filternet_engine_vpn_notice">یک موتور مستقل (مثل Psiphon/Tor/AmneziaWG) اکنون متصل است. برای نتیجه دقیق از اینترنت اصلی، ابتدا آن را قطع کنید.</string>
+    <string name="filternet_speed_comparison">سرعت: داخل %1$s Mbps (%2$s ms) · خارج %3$s Mbps (%4$s ms)</string>
 </resources>

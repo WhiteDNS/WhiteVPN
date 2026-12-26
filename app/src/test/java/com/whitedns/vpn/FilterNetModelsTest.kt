@@ -78,6 +78,57 @@ class FilterNetModelsTest {
     }
 
     @Test
+    fun parsesHttpCodeSpeedtestAndExtremeSeverity() {
+        val json = """
+        {
+          "scanId": "diag-2",
+          "partial": false,
+          "report": {
+            "report_id": "FN-2",
+            "region": "ir",
+            "cloudflare_https": { "ok": true, "http_code": 403 },
+            "speedtest": {
+              "domestic": { "download_mbps": 45.2 },
+              "international": { "download_mbps": 3.8 },
+              "domestic_tier": { "median_ms": 18.4 },
+              "foreign_tier": { "median_ms": 112.6 }
+            },
+            "summary": {
+              "root_cause_verdict": "ISP_CORE_FILTERING_CONFIRMED",
+              "health_score": 12,
+              "censorship_severity": "EXTREME"
+            }
+          }
+        }
+        """.trimIndent()
+
+        val report = FilterNetJsonParser.parseEnvelope(json)
+        assertEquals(403, report.cloudflareHttpsStatus)
+        assertEquals(45.2, report.domesticDownloadMbps, 0.01)
+        assertEquals(3.8, report.internationalDownloadMbps, 0.01)
+        assertEquals(18.4, report.domesticPingMs, 0.01)
+        assertEquals(112.6, report.internationalPingMs, 0.01)
+        assertTrue(report.summary.isCritical)
+        assertTrue(report.summary.isSevere)
+
+        val candidate = DefaultNetworkCandidate(
+            name = "wlan0",
+            index = 1,
+            hasInternet = true,
+            isVpn = false,
+            isValidated = true,
+            isWifi = true,
+            isEthernet = false,
+            isCellular = false,
+            isExpensive = false,
+            isConstrained = false,
+            hasIpv6 = false,
+            dnsServers = listOf("[fe80::1]:53", "127.0.0.1:53", "192.168.1.1:53"),
+        )
+        assertEquals("192.168.1.1", candidate.primaryIpv4DnsOrEmpty())
+    }
+
+    @Test
     fun parsesCoreProgressMessage() {
         val payload = """
         {

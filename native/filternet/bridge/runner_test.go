@@ -146,3 +146,33 @@ func TestRenderHTMLFile(t *testing.T) {
 		t.Fatalf("expected FilterNet branding in rendered HTML")
 	}
 }
+
+func TestInjectLocalDNS(t *testing.T) {
+	irRaw, _ := regions.Load("ir")
+	updated := injectLocalDNS(irRaw, "192.168.1.1")
+	rc, err := filternet.ParseRegionConfig(updated)
+	if err != nil {
+		t.Fatalf("ParseRegionConfig failed after injectLocalDNS: %v", err)
+	}
+	var foundX, foundRR bool
+	for _, probe := range rc.ExtraDNSProbes {
+		if probe.Key == "android_isp_dns_x" && probe.Server == "192.168.1.1" && probe.QType == 1 {
+			foundX = true
+		}
+		if probe.Key == "android_isp_dns_https_rr" && probe.Server == "192.168.1.1" && probe.QType == 65 {
+			foundRR = true
+		}
+	}
+	if !foundX || !foundRR {
+		t.Fatalf("expected android_isp_dns probes to be appended, got %+v", rc.ExtraDNSProbes)
+	}
+
+	loopbackUnchanged := injectLocalDNS(irRaw, "127.0.0.1")
+	if len(loopbackUnchanged) != len(irRaw) {
+		t.Fatalf("expected loopback localDNS to be ignored")
+	}
+	invalidUnchanged := injectLocalDNS(irRaw, "fe80::1")
+	if len(invalidUnchanged) != len(irRaw) {
+		t.Fatalf("expected IPv6 localDNS to be ignored")
+	}
+}
