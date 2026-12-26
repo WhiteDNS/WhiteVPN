@@ -88,6 +88,7 @@ class AmneziaVpnInstrumentedTest {
                             val response = DatagramPacket(ByteArray(128), 128); socket.receive(response)
                             assertArrayEquals(payload, response.data.copyOf(response.length))
                         }
+                        assertTrue("VPN DNS lookup returned no addresses", network.getAllByName("speed.cloudflare.com").isNotEmpty())
                         val connection = network.openConnection(URL("https://speed.cloudflare.com/__down?bytes=5000000")) as java.net.HttpURLConnection
                         connection.connectTimeout = 12000; connection.readTimeout = 20000
                         try {

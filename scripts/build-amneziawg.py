@@ -22,6 +22,6 @@ def main():
   subprocess.run([go,'build','-mod=readonly','-trimpath','-buildvcs=false','-buildmode=c-shared','-ldflags=-s -w','-o',str(output),'.'],cwd=SOURCE,env=env,check=True)
   outputs[abi]=hashlib.sha256(output.read_bytes()).hexdigest()
   output.with_suffix('.h').unlink(missing_ok=True)
- manifest={'androidSource':'fb7575a54e35d9a19cb1f64cdd90bf7075163b55','core':'github.com/amnezia-vpn/amneziawg-go/v3@v3.1.20260814','go':env['GOTOOLCHAIN'],'outputs':outputs,'adapterSha256':{name:hashlib.sha256((SOURCE/name).read_bytes()).hexdigest() for name in ('go.mod','go.sum','main.go','jni.c')}}
+ manifest={'androidSource':'fb7575a54e35d9a19cb1f64cdd90bf7075163b55','core':'github.com/amnezia-vpn/amneziawg-go/v3@v3.1.20261221','go':env['GOTOOLCHAIN'],'outputs':outputs,'adapterSha256':{name:hashlib.sha256((SOURCE/name).read_bytes()).hexdigest() for name in ('go.mod','go.sum','main.go','jni.c')}}
  path=ROOT/'build/engines/amneziawg-build.json'; path.parent.mkdir(parents=True,exist_ok=True); path.write_text(json.dumps(manifest,indent=2))
 if __name__=='__main__': main()

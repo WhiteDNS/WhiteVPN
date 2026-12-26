@@ -15,7 +15,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 ABIS = ('armeabi-v7a', 'arm64-v8a', 'x86_64')
 SYSTEM = {'libc.so', 'libm.so', 'libdl.so', 'liblog.so', 'libandroid.so', 'libz.so'}
-ENGINE_LIBS = {'core': ('libgojni.so',), 'tor': ('libtor.so', 'libobfs4proxy.so', 'libsnowflake.so', 'libconjure.so'), 'amneziawg': ('libamneziawg.so',)}
+ENGINE_LIBS = {'mihomo': ('libclash.so',), 'core': ('libgojni.so',), 'tor': ('libtor.so', 'libobfs4proxy.so', 'libsnowflake.so', 'libconjure.so'), 'amneziawg': ('libamneziawg.so',)}
 MACHINES = {'armeabi-v7a': 40, 'arm64-v8a': 183, 'x86': 3, 'x86_64': 62}
 
 def elf_check(path, abi):
@@ -56,7 +56,7 @@ def inspect(base, requested):
         raise RuntimeError('Set READELF or ANDROID_NDK_HOME to inspect dependency loading')
     hashes = {}
     for engine in requested:
-        supported = tuple(MACHINES) if engine == 'amneziawg' else ABIS
+        supported = tuple(MACHINES) if engine in ('mihomo', 'amneziawg') else ABIS
         for abi in supported:
             for name in ENGINE_LIBS[engine]:
                 path = base / abi / name

@@ -1,15 +1,15 @@
 {
   "tor": {
-    "url": "https://archive.torproject.org/tor-package-archive/tor-0.4.9.13.tar.gz",
-    "sha256": "5e748d3272cdf44a7d7741173f371c8def3d96eecb77e93c89c50663ce9cc792"
+    "url": "https://archive.torproject.org/tor-package-archive/tor-0.4.9.18.tar.gz",
+    "sha256": "d40321e3b9fadd8783e2c9d1606586592f2c65184b1c6e81d1fbe3fd586cdc59"
   },
   "openssl": {
     "url": "https://github.com/openssl/openssl/releases/download/openssl-3.6.5/openssl-3.6.5.tar.gz",
     "sha256": "a2157c2830efdec3788939b00c9b0638306d3f0bbb76dc4832ee503bb397df98"
   },
   "libevent": {
-    "url": "https://github.com/libevent/libevent/releases/download/release-2.1.12-stable/libevent-2.1.12-stable.tar.gz",
-    "sha256": "92e6de1be9ec176428fd2367677e61ceffc2ee1cb119035037a27d346b0403bb"
+    "url": "https://github.com/libevent/libevent/releases/download/release-2.1.13-stable/libevent-2.1.13-stable.tar.gz",
+    "sha256": "f7e9383b8c0baa81b687e5b5eecc01beefaf1b19b64151d95ed61647fe7a315c"
   },
   "bundle-aarch64": {
     "url": "https://archive.torproject.org/tor-package-archive/torbrowser/14.5.1/tor-expert-bundle-android-aarch64-14.5.1.tar.gz",

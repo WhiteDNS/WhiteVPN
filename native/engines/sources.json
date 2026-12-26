@@ -38,8 +38,8 @@
     "amneziawgCore": {
       "url": "https://github.com/amnezia-vpn/amneziawg-go.git",
       "module": "github.com/amnezia-vpn/amneziawg-go/v3",
-      "version": "v3.1.20260814",
-      "sum": "h1:l2AhBD+sFycU8Im81n/bZORMxW7fWtlZJEuJ4Hh0+z0=\r"
+      "version": "v3.1.20261221",
+      "sum": "h1:ygP3etAi7dkBKa12PG3Ih4YPxG+BQOoMBFWB5629u+4="
     }
   },
   "snowflake": "v2.14.1",

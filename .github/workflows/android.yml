@@ -1,7 +1,7 @@
 name: Android
 
 # Single unified workflow:
-# - workflow_dispatch (default publish_release=true): preflight -> parallel cached natives ->
+# - workflow_dispatch (default publish_release=false): preflight -> parallel cached natives ->
 #   tests + signed release APKs/AAB + bytecode/ABI verification -> merge to main -> tag & GitHub Release.
 # - pull_request (non-release/* branches): cached natives -> unit tests, debug APKs, R8 check.
 # - push to main (native paths only): refresh native caches without triggering redundant full builds.
@@ -12,6 +12,7 @@ on:
     branches: [main]
     paths:
       - 'scripts/build-flclash-core.sh'
+      - 'scripts/prepare-mihomo-amneziawg.sh'
       - 'scripts/build-enginecore.py'
       - 'scripts/build-tor-engine.sh'
       - 'scripts/build-tor-transports.py'
@@ -23,7 +24,7 @@ on:
       publish_release:
         description: Test, build signed APKs/AAB, merge branch into main, and publish GitHub Release. Uncheck for signed test artifacts only.
         type: boolean
-        default: true
+        default: false
       prerelease:
         description: Mark the GitHub Release as a pre-release (also auto-enabled when versionName contains '-').
         type: boolean
@@ -157,7 +158,7 @@ jobs:
             app/src/main/jniLibs/.mihomo-version
             app/src/main/cpp/includes
           # Key the cached core to the pinned sources, compatibility patch, Go and NDK.
-          key: flclash-${{ env.NDK_VERSION }}-${{ hashFiles('scripts/build-flclash-core.sh', 'native/patches/mihomo-generator-compatibility.patch') }}
+          key: flclash-${{ env.NDK_VERSION }}-${{ hashFiles('scripts/build-flclash-core.sh', 'scripts/prepare-mihomo-amneziawg.sh', 'native/patches/mihomo-generator-compatibility.patch', 'native/patches/mihomo-amneziawg-v3.patch') }}
 
       - uses: actions/setup-go@v7
         if: steps.cache.outputs.cache-hit != 'true'
@@ -304,10 +305,7 @@ jobs:
       - name: Verify natives
         run: |
           find app/src/main/jniLibs -name '*.so' -exec chmod +x {} +
-          python3 scripts/verify-engine-artifacts.py --require core tor amneziawg
-          for abi in armeabi-v7a arm64-v8a x86 x86_64; do
-            test -f "app/src/main/jniLibs/$abi/libclash.so" || { echo "Missing $abi/libclash.so" >&2; exit 1; }
-          done
+          python3 scripts/verify-engine-artifacts.py --require mihomo core tor amneziawg
 
       - name: Configure Firebase
         env:
@@ -327,7 +325,7 @@ jobs:
 
       - name: Verify engines in debug APK
         if: github.event_name == 'pull_request'
-        run: python3 scripts/verify-engine-artifacts.py --apk app/build/outputs/apk/debug/app-universal-debug.apk --require core tor amneziawg
+        run: python3 scripts/verify-engine-artifacts.py --apk app/build/outputs/apk/debug/app-universal-debug.apk --require mihomo core tor amneziawg
 
       - name: Upload debug APKs
         if: github.event_name == 'pull_request'
@@ -372,13 +370,19 @@ jobs:
             [[ -n "$apk" ]] || { echo "$abi release APK was not found" >&2; exit 1; }
             expected=$((version_code + offset))
             badging="$("$aapt" dump badging "$apk")"
+            manifest="$("$aapt" dump xmltree "$apk" AndroidManifest.xml)"
+            if grep -Eq 'android:testOnly.*=\(type 0x12\)0x0*1|android:testOnly.*=\(type 0x12\)0xffffffff' <<< "$manifest"; then
+              echo "$abi release APK is marked testOnly" >&2
+              exit 1
+            fi
+            "$(dirname "$aapt")/zipalign" -c -P 16 4 "$apk"
             grep -Fq "versionCode='$expected'" <<< "$badging"
             if [[ "$abi" != universal ]]; then
               grep -Eq "^native-code: '$abi'[[:space:]]*$" <<< "$badging"
             fi
           done
           apk="$(find release -maxdepth 1 -name '*-universal.apk' -print -quit)"
-          python3 scripts/verify-engine-artifacts.py --apk "$apk" --require core tor amneziawg
+          python3 scripts/verify-engine-artifacts.py --apk "$apk" --require mihomo core tor amneziawg
           dex_dir="$RUNNER_TEMP/whitevpn-release-dex"
           mkdir -p "$dex_dir"
           unzip -q "$apk" 'classes*.dex' -d "$dex_dir"
@@ -412,6 +416,10 @@ jobs:
         with:
           name: whitevpn-release-${{ github.run_id }}
           path: release
+
+      - name: Verify release artifact checksums
+        working-directory: release
+        run: sha256sum --check SHA256SUMS
 
       - name: Merge branch into main
         if: needs.preflight.outputs.should_merge == 'true'

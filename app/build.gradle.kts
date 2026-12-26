@@ -75,8 +75,8 @@ android {
         minSdk = 26
         targetSdk = 35
         // Reserve the last digit for APK architecture. Increase by ten per release.
-        versionCode = 940
-        versionName = "1.8.4"
+        versionCode = 950
+        versionName = "1.8.5-beta.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resourceConfigurations += listOf("en", "fa")

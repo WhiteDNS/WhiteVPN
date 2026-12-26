@@ -2,9 +2,9 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-TOR_VERSION="${TOR_VERSION:-0.4.9.13}"
+TOR_VERSION="${TOR_VERSION:-0.4.9.18}"
 OPENSSL_VERSION="${OPENSSL_VERSION:-3.6.5}"
-LIBEVENT_VERSION="${LIBEVENT_VERSION:-2.1.12-stable}"
+LIBEVENT_VERSION="${LIBEVENT_VERSION:-2.1.13-stable}"
 API=26
 ABIS="${ABIS:-arm64-v8a armeabi-v7a x86_64}"
 OUT="$ROOT/app/src/main/jniLibs"
@@ -23,8 +23,8 @@ export ANDROID_NDK_ROOT="$NDK"
 
 mkdir -p "$WORK/src" "$OUT"
 "${PYTHON:-python3}" "$ROOT/scripts/fetch-tor-input.py" openssl "$WORK/src/openssl.tar.gz"
-"${PYTHON:-python3}" "$ROOT/scripts/fetch-tor-input.py" libevent "$WORK/src/libevent.tar.gz"
-"${PYTHON:-python3}" "$ROOT/scripts/fetch-tor-input.py" tor "$WORK/src/tor.tar.gz"
+"${PYTHON:-python3}" "$ROOT/scripts/fetch-tor-input.py" libevent "$WORK/src/libevent-$LIBEVENT_VERSION.tar.gz"
+"${PYTHON:-python3}" "$ROOT/scripts/fetch-tor-input.py" tor "$WORK/src/tor-$TOR_VERSION.tar.gz"
 for abi in $ABIS; do
   case "$abi" in
     arm64-v8a) ossl=android-arm64; host=aarch64-linux-android; cc=aarch64-linux-android$API-clang ;;
@@ -52,14 +52,14 @@ for abi in $ABIS; do
     make -j"$JOBS" build_libs >> "$build/openssl.log" 2>&1 &&
     make install_dev >> "$build/openssl.log" 2>&1) || { tail -40 "$build/openssl.log"; exit 1; }
 
-  tar -xzf "$WORK/src/libevent.tar.gz" -C "$build"
+  tar -xzf "$WORK/src/libevent-$LIBEVENT_VERSION.tar.gz" -C "$build"
   (cd "$build/libevent-$LIBEVENT_VERSION" &&
     ./configure --host="$host" --prefix="$prefix" --disable-shared --enable-static --disable-openssl \
       --disable-samples --disable-libevent-regress --disable-debug-mode > "$build/libevent.log" 2>&1 &&
     make -j"$JOBS" >> "$build/libevent.log" 2>&1 &&
     make install >> "$build/libevent.log" 2>&1) || { tail -40 "$build/libevent.log"; exit 1; }
 
-  tar -xzf "$WORK/src/tor.tar.gz" -C "$build"
+  tar -xzf "$WORK/src/tor-$TOR_VERSION.tar.gz" -C "$build"
   (cd "$build/tor-$TOR_VERSION" &&
     : > "$build/tor.log" &&
     LDFLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384" \

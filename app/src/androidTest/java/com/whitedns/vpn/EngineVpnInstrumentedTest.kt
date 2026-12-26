@@ -56,7 +56,7 @@ class EngineVpnInstrumentedTest {
             action(Actions.CONNECT)
             awaitState(VpnState.Started)
             assertEquals(profile.id, VpnRuntimeStateStore.readActiveConnectionFingerprint(context))
-            assertNotNull(EngineNetworkProbe.ownedVpn(context))
+            val network = requireNotNull(EngineNetworkProbe.ownedVpn(context))
             var uploaded = 0L
             var downloaded = 0L
             val sampling = launch {
@@ -70,6 +70,7 @@ class EngineVpnInstrumentedTest {
             }
             try {
                 withContext(Dispatchers.IO) {
+                    assertTrue("VPN DNS lookup returned no addresses", network.getAllByName("www.gstatic.com").isNotEmpty())
                     EngineSocksHttp.measure(MihomoRuntimeDefaults.MIXED_PORT, "https://www.gstatic.com/generate_204", false)
                     EngineSocksHttp.measure(MihomoRuntimeDefaults.MIXED_PORT, "https://speed.cloudflare.com/__down?bytes=5000000", true)
                 }
