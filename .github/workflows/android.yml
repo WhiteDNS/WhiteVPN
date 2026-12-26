@@ -158,7 +158,7 @@ jobs:
             app/src/main/jniLibs/.mihomo-version
             app/src/main/cpp/includes
           # Key the cached core to the pinned sources, compatibility patch, Go and NDK.
-          key: flclash-${{ env.NDK_VERSION }}-${{ hashFiles('scripts/build-flclash-core.sh', 'scripts/prepare-mihomo-amneziawg.sh', 'native/patches/mihomo-generator-compatibility.patch', 'native/patches/mihomo-amneziawg-v3.patch') }}
+          key: flclash-${{ env.NDK_VERSION }}-${{ hashFiles('scripts/build-flclash-core.sh', 'scripts/prepare-mihomo-amneziawg.sh', 'native/patches/mihomo-generator-compatibility.patch', 'native/patches/mihomo-amneziawg-v3.patch', 'native/patches/flclash-filternet-bridge.patch', 'native/filternet/**') }}
 
       - uses: actions/setup-go@v7
         if: steps.cache.outputs.cache-hit != 'true'

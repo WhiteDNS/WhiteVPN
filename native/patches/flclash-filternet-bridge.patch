@@ -1,0 +1,14 @@
+diff --git a/core/lib.go b/core/lib.go
+--- a/core/lib.go
++++ b/core/lib.go
+@@ -175,8 +175,9 @@ func nextHandle(action *Action, result ActionResult) bool {
+ 	case updateDnsMethod:
+ 		data := action.Data.(string)
+ 		handleUpdateDns(data)
+ 		result.success(true)
+ 		return true
++	default:
++		return handleFilterNetAction(action, result)
+ 	}
+-	return false
+ }

@@ -11,6 +11,8 @@ MIHOMO_MERGED_TREE="bb40a02d416275b36b63225ada054d0de3eb38f7"
 MIHOMO_VERSION="v1.19.35"
 MIHOMO_PATCH="${ROOT_DIR}/native/patches/mihomo-generator-compatibility.patch"
 AWG_PATCH="${ROOT_DIR}/native/patches/mihomo-amneziawg-v3.patch"
+FILTERNET_DIR="${ROOT_DIR}/native/filternet"
+FILTERNET_PATCH="${ROOT_DIR}/native/patches/flclash-filternet-bridge.patch"
 OUT_JNI_DIR="${ROOT_DIR}/app/src/main/jniLibs"
 OUT_INCLUDE_DIR="${ROOT_DIR}/app/src/main/cpp/includes"
 VERSION_FILE="${OUT_JNI_DIR}/.mihomo-version"
@@ -19,8 +21,10 @@ VERSION_FILE="${OUT_JNI_DIR}/.mihomo-version"
 export GOTOOLCHAIN=go1.26.8
 API_LEVEL="${ANDROID_API_LEVEL:-26}"
 MIHOMO_PATCH_HASH="$(sha256sum "${MIHOMO_PATCH}")"
+FILTERNET_HASH="$( (cd "${FILTERNET_DIR}" && find . -type f | LC_ALL=C sort | xargs sha256sum) | sha256sum )"
+FILTERNET_PATCH_HASH="$(sha256sum "${FILTERNET_PATCH}")"
 PAGE_SIZE_LDFLAGS="-Wl,-z,max-page-size=16384,-z,common-page-size=16384"
-CORE_BUILD_ID="16k-${FLCLASH_COMMIT}-${MIHOMO_MERGED_TREE}-${GOTOOLCHAIN}-${MIHOMO_PATCH_HASH%% *}-$(git hash-object "${AWG_PATCH}" "${ROOT_DIR}/scripts/prepare-mihomo-amneziawg.sh" | tr '\n' ':')"
+CORE_BUILD_ID="16k-${FLCLASH_COMMIT}-${MIHOMO_MERGED_TREE}-${GOTOOLCHAIN}-${MIHOMO_PATCH_HASH%% *}-${FILTERNET_HASH%% *}-${FILTERNET_PATCH_HASH%% *}-$(git hash-object "${AWG_PATCH}" "${ROOT_DIR}/scripts/prepare-mihomo-amneziawg.sh" | tr '\n' ':')"
 ABIS=("armeabi-v7a" "arm64-v8a" "x86" "x86_64")
 
 outputs_exist() {
@@ -152,6 +156,25 @@ fi
 
 bash "${ROOT_DIR}/scripts/prepare-mihomo-amneziawg.sh" "${CORE_DIR}" "${AWG_PATCH}" "${BUILD_TMP_DIR}"
 MODFILE="${BUILD_TMP_DIR}/mihomo.mod"
+
+sed 's/\r$//' "${FILTERNET_PATCH}" | git -C "${FLCLASH_DIR}" apply --index
+cp "${FILTERNET_DIR}/core_bridge/filternet_action.go" "${CORE_DIR}/filternet_action.go"
+FILTERNET_STAGE="${BUILD_TMP_DIR}/filternet"
+mkdir -p "${FILTERNET_STAGE}"
+cp -R "${FILTERNET_DIR}/." "${FILTERNET_STAGE}"
+FILTERNET_MOD_PATH="${FILTERNET_STAGE}"
+if command -v cygpath >/dev/null 2>&1; then
+  FILTERNET_MOD_PATH="$(cygpath -m "${FILTERNET_STAGE}")"
+fi
+go -C "${CORE_DIR}" mod edit -modfile="${MODFILE}" \
+  -require="github.com/v7lthronyx1/filternet@v0.0.0" \
+  -replace="github.com/v7lthronyx1/filternet=${FILTERNET_MOD_PATH}"
+
+# Verify FilterNet bridge & upstream diagnostics before building Android ABIs.
+(
+  cd "${FILTERNET_DIR}"
+  go test ./bridge/... ./pkg/filternet/...
+)
 
 # FlClash's wrapper module must follow the dependency graph of the pinned
 # Mihomo replacement. The checkout is temporary, so keep it synchronized here.
