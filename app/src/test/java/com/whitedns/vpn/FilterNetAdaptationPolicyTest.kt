@@ -229,4 +229,31 @@ class FilterNetAdaptationPolicyTest {
             .map { it.trim().removePrefix("- ") }
         assertEquals(listOf("Vless-443", "Vless-8443", "Hy2-443"), order)
     }
+
+    @Test
+    fun cleanUnfilteredNetworkWithPassingEvasionProbesDoesNotEnableFragment() {
+        val rep = reportOf(
+            severity = "LOW",
+            dnsSpoofed = false,
+            sniReset = false,
+            antiFragTrap = false,
+            bestEvasion = "none_needed",
+            recommendedFragment = "none",
+        ).let { base ->
+            base.copy(
+                summary = base.summary.copy(
+                    rootCauseVerdict = "CLEAN_UNFILTERED_CONNECTION",
+                    healthScore = 100,
+                    workingEvasions = listOf("clean_sni_reality", "split_5b", "rec_hdr_split", "rec_split_2"),
+                ),
+            )
+        }
+
+        val tuning = FilterNetAdaptationPolicy.computeTuning(rep)
+        assertEquals(AdaptiveFragmentDecision.KeepUserSetting, tuning.fragmentDecision)
+
+        val plan = FilterNetAdaptationPolicy.buildEscalationPlan(rep, basePrefs(fragmentsEnabled = false))
+        assertTrue(plan.isNotEmpty())
+        assertFalse(plan[0].preferences.connectionOptions.fragments.enabled)
+    }
 }

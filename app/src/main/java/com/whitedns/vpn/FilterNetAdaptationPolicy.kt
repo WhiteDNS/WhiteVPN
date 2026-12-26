@@ -512,15 +512,20 @@ object FilterNetAdaptationPolicy {
         }
         val recLower = s.recommendedFragment.lowercase(Locale.US)
         val bestLower = s.bestEvasionMethod.lowercase(Locale.US)
-        val fragWorked = s.workingEvasions.any { ev ->
+        val recIsEmptyOrNone = recLower.isBlank() || recLower == "none" || recLower == "off"
+        val noDpiConfirmed = !s.sniResetConfirmed && !s.inlineHttp302Injected
+        if (s.isClean || (noDpiConfirmed && bestLower == "none_needed" && recIsEmptyOrNone)) {
+            return AdaptiveFragmentDecision.KeepUserSetting
+        }
+        val fragWorked = (s.sniResetConfirmed || s.inlineHttp302Injected) && s.workingEvasions.any { ev ->
             val low = ev.lowercase(Locale.US)
             FRAGMENT_HINT_TOKENS.any { token -> token in low }
         }
-        val fragRecommended = (recLower.isNotBlank() && recLower != "none" && recLower != "off") ||
+        val fragRecommended = !recIsEmptyOrNone ||
             FRAGMENT_HINT_TOKENS.any { token -> token in bestLower } ||
             fragWorked
 
-        if (!s.sniResetConfirmed && !fragRecommended) {
+        if (!s.sniResetConfirmed && !s.inlineHttp302Injected && !fragRecommended) {
             return AdaptiveFragmentDecision.KeepUserSetting
         }
         val wantsTight = s.isSevere ||
