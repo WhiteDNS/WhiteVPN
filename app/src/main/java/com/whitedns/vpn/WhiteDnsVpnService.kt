@@ -331,6 +331,7 @@ class WhiteDnsVpnService : VpnService() {
     private lateinit var connectionSelectionPreferenceStore: ConnectionSelectionPreferenceStore
     private lateinit var connectionTestSettingsPreferenceStore: ConnectionTestSettingsPreferenceStore
     private lateinit var connectionChainPreferenceStore: ConnectionChainPreferenceStore
+    private lateinit var smartAdaptivePreferenceStore: SmartAdaptivePreferenceStore
 
     private var engineBackend: EngineBackend? = null
     private var activeEngineProfile: EngineProfile? = null
@@ -491,6 +492,8 @@ class WhiteDnsVpnService : VpnService() {
         connectionSelectionPreferenceStore = ConnectionSelectionPreferenceStore(this)
         connectionTestSettingsPreferenceStore = ConnectionTestSettingsPreferenceStore(this)
         connectionChainPreferenceStore = ConnectionChainPreferenceStore(this)
+        smartAdaptivePreferenceStore = SmartAdaptivePreferenceStore(this)
+        CoreEventDispatcher.ensureInstalled()
         networkMonitor.setDefaultNetworkChangeListener { candidate ->
             handleDefaultNetworkChanged(candidate)
         }
@@ -1613,6 +1616,10 @@ class WhiteDnsVpnService : VpnService() {
                             val cleared = subscriptionStore.clearConnectionDelayRecords(sourceIds)
                             scanStateStore.clearConnectionHints()
                             cleanIpCache.clear()
+                            FilterNetNetworkCache.invalidate(
+                                this@WhiteDnsVpnService,
+                                networkMonitor.currentDefaultNetwork().failureCacheFingerprint(),
+                            )
                             cleared
                         }
                         DiagnosticLogger.info(
@@ -1747,7 +1754,13 @@ class WhiteDnsVpnService : VpnService() {
             selectedSubscriptionId,
             explicitProfile,
         )
-        val (startedRuntime, startupNotice, showServer) =
+        val adaptiveSettings = smartAdaptivePreferenceStore.read()
+        val preflightReport = if (adaptiveSettings.enabled && explicitProfile == null) {
+            runOrReadFilterNetPreflight(adaptiveSettings)
+        } else {
+            null
+        }
+        val (startedRuntime, startupNotice, showServer) = try {
             BuiltInSubscriptionStartupPolicy.firstSuccessful(
                 sourceIds = sourceIds,
                 onFallback = { from, to, error ->
@@ -1793,6 +1806,11 @@ class WhiteDnsVpnService : VpnService() {
                 val sourceExclusion = exclusion.forSubscription(sourceId)
                 val (startedRuntime, startupNotice) = withContext(Dispatchers.IO) {
                     if (frontingIps.isNotEmpty()) {
+                        val tunedPrefs = if (adaptiveSettings.enabled && sourceExplicitProfile == null) {
+                            FilterNetAdaptationPolicy.computeTuning(preflightReport).applyTo(preferences)
+                        } else {
+                            preferences
+                        }
                         connectWithFrontingIpsOrOriginal(
                             eventPrefix = eventPrefix,
                             snapshot = snapshot,
@@ -1801,8 +1819,22 @@ class WhiteDnsVpnService : VpnService() {
                             selectedCountryCode = selectedCountryCode,
                             exclusion = sourceExclusion,
                             frontingIps = frontingIps,
+                            preferences = tunedPrefs,
+                            availableProfiles = eligibleProfiles,
+                        )
+                    } else if (adaptiveSettings.enabled && sourceExplicitProfile == null) {
+                        connectWithSmartAdaptiveEscalation(
+                            eventPrefix = eventPrefix,
+                            preflightReport = preflightReport,
+                            snapshot = snapshot,
+                            profiles = profiles,
+                            splitTunnelPlan = splitTunnelPlan,
+                            selectedCountryCode = selectedCountryCode,
+                            exclusion = sourceExclusion,
                             preferences = preferences,
                             availableProfiles = eligibleProfiles,
+                            allowCleanIpRescue = adaptiveSettings.allowCleanIpRescue,
+                            quickSpeedRequested = quickSpeedRequested,
                         )
                     } else {
                         connectWithOriginal(
@@ -1822,12 +1854,134 @@ class WhiteDnsVpnService : VpnService() {
                     !SubscriptionStore.isBuiltInSubscription(sourceId),
                 )
             }
+        } catch (error: Throwable) {
+            if (!isNonRetryableStartupFailure(error) && !tlsIntegrityFailed(error) && explicitProfile == null) {
+                FilterNetNetworkCache.setLastRecommendation(
+                    FilterNetAdaptationPolicy.recommendEmergencyEngine(preflightReport),
+                )
+            }
+            throw error
+        }
+        FilterNetNetworkCache.setLastRecommendation(null)
         applyStartedRuntime(
             startedRuntimeCandidate = startedRuntime,
             eventPrefix = eventPrefix,
             notice = startupNotice,
             showServer = showServer,
         )
+    }
+
+    private suspend fun runOrReadFilterNetPreflight(settings: SmartAdaptiveSettings): FilterNetReport? {
+        val candidate = networkMonitor.currentDefaultNetwork()
+        val networkFp = candidate.failureCacheFingerprint()
+        FilterNetNetworkCache.getValid(this, networkFp)?.let { cached ->
+            DiagnosticLogger.info(this, "filternet.preflight.cacheHit", cached.shortDiagnosticLine())
+            return cached
+        }
+        DiagnosticLogger.info(this, "filternet.preflight.start", "region=${settings.region} iface=${candidate?.name.orEmpty()}")
+        runCatching {
+            getSystemService(NotificationManager::class.java).notify(
+                NOTIFICATION_ID,
+                serviceNotification(getString(R.string.filternet_preflight_notification)),
+            )
+        }
+        val lang = if (AppLanguagePreferenceStore(this).read() == AppLanguage.English) "en" else "fa"
+        val report = FilterNetEngine.runPreflight(
+            context = this,
+            networkFingerprint = networkFp,
+            interfaceName = candidate?.name.orEmpty(),
+            region = settings.region,
+            lang = lang,
+            timeoutMs = FilterNetEngine.DEFAULT_PREFLIGHT_TIMEOUT_MS,
+        )
+        if (report != null) {
+            FilterNetNetworkCache.put(this, networkFp, report)
+            DiagnosticLogger.info(this, "filternet.preflight.done", report.shortDiagnosticLine())
+        } else {
+            DiagnosticLogger.warn(this, "filternet.preflight.timeout", "region=${settings.region}")
+        }
+        return report
+    }
+
+    private suspend fun connectWithSmartAdaptiveEscalation(
+        eventPrefix: String,
+        preflightReport: FilterNetReport?,
+        snapshot: MihomoSubscriptionSnapshot,
+        profiles: List<ConnectionProfile>,
+        splitTunnelPlan: SplitTunnelRuntimePlan,
+        selectedCountryCode: String?,
+        exclusion: ConnectionStartupExclusion,
+        preferences: SessionPlanPreferences,
+        availableProfiles: List<ConnectionProfile>,
+        allowCleanIpRescue: Boolean,
+        quickSpeedRequested: Boolean,
+    ): Pair<StartedMihomoRuntime, String?> {
+        val stages = FilterNetAdaptationPolicy.buildEscalationPlan(
+            report = preflightReport,
+            basePreferences = preferences,
+            allowCleanIpRescue = allowCleanIpRescue,
+        )
+        var lastFailure: Throwable? = null
+        stages.forEachIndexed { index, stage ->
+            ensureStartupActive(eventPrefix)
+            DiagnosticLogger.info(
+                this,
+                "filternet.adaptive.stage.start",
+                "stage=${stage.kind.wireName} attempt=${index + 1}/${stages.size} " +
+                    "frag=${stage.preferences.connectionOptions.fragments.enabled} " +
+                    "ech=${stage.preferences.connectionOptions.autoEch} " +
+                    "dns=${stage.preferences.dns.mode.wireName} " +
+                    "deprioUdp=${stage.deprioritizeUdpProxies} prefer443=${stage.preferPort443Only} " +
+                    "cleanIp=${stage.useCleanIpFrontingRescue}",
+            )
+            try {
+                val runtime = if (stage.useCleanIpFrontingRescue) {
+                    connectWithTopIpCandidates(
+                        eventPrefix = eventPrefix,
+                        snapshot = snapshot,
+                        profiles = profiles,
+                        splitTunnelPlan = splitTunnelPlan,
+                        selectedCountryCode = selectedCountryCode,
+                        bypassConnectionCache = false,
+                        excludedEndpoint = exclusion.endpoint,
+                        excludedProfileFingerprint = exclusion.profileFingerprint,
+                        frontingIps = emptyList(),
+                        useCachedFirst = true,
+                        preferences = stage.preferences,
+                        availableProfiles = availableProfiles,
+                    )
+                } else {
+                    connectWithOriginal(
+                        snapshot = snapshot,
+                        splitTunnelPlan = splitTunnelPlan,
+                        selectedCountryCode = selectedCountryCode,
+                        preferences = stage.preferences,
+                        availableProfiles = availableProfiles,
+                        excludedProfileFingerprint = exclusion.profileFingerprint,
+                        quickSpeedRequested = quickSpeedRequested && index == 0,
+                    )
+                }
+                DiagnosticLogger.info(
+                    this,
+                    "filternet.adaptive.stage.connected",
+                    "stage=${stage.kind.wireName} attempt=${index + 1}/${stages.size}",
+                )
+                return runtime to null
+            } catch (error: Throwable) {
+                if (isNonRetryableStartupFailure(error) || tlsIntegrityFailed(error)) throw error
+                lastFailure = preferredStartupFailure(lastFailure, error)
+                DiagnosticLogger.warn(
+                    this,
+                    "filternet.adaptive.stage.failed",
+                    "stage=${stage.kind.wireName} attempt=${index + 1}/${stages.size}",
+                    error,
+                )
+                if (index < stages.lastIndex) {
+                    stopActiveCoreForReplacement()
+                }
+            }
+        }
+        throw lastFailure ?: AutomaticConnectionAttemptsExhaustedException()
     }
 
     private fun captureSessionPlanPreferences(
@@ -5036,6 +5190,10 @@ class WhiteDnsVpnService : VpnService() {
                 }
 
                 lastPostConnectRecoveryElapsedMs = nowElapsedMs
+                FilterNetNetworkCache.invalidate(
+                    this@WhiteDnsVpnService,
+                    networkMonitor.currentDefaultNetwork().failureCacheFingerprint(),
+                )
                 DiagnosticLogger.warn(
                     this@WhiteDnsVpnService,
                     "mihomo.postConnect.recovery.start",

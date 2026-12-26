@@ -63,6 +63,10 @@ object DiagnosticLogger {
             append("WhiteVPN ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\n")
             append("Device ${Build.MANUFACTURER} ${Build.MODEL}; Android ${Build.VERSION.RELEASE} ")
             append("(SDK ${Build.VERSION.SDK_INT}); ABIs ${Build.SUPPORTED_ABIS.joinToString()}\n")
+            FilterNetNetworkCache.latestReport.value?.let { report ->
+                append(report.shortDiagnosticLine())
+                append("\n")
+            }
             append("--- events ---\n")
             append(body.takeLast(MAX_COPIED_CHARS))
         }.sanitizeForLog()

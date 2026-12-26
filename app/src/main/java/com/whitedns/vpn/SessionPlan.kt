@@ -25,6 +25,8 @@ internal data class SessionPlanPreferences(
     val alwaysOn: Boolean,
     val lockdown: Boolean,
     val tlsIntegrityEnabled: Boolean,
+    val deprioritizeUdpProxies: Boolean = false,
+    val preferPort443Only: Boolean = false,
 )
 
 internal data class SessionPlanRequest(
@@ -86,11 +88,24 @@ internal object SessionPlanner {
             serverOverridePort = serverOverridePort,
         )
         val optionsYaml = MihomoConnectionOptionsPatcher.patch(frontedYaml, preferences.connectionOptions)
-        val baseRuntimeYaml = MihomoDpiBypassPatcher.patch(
+        val dpiRuntimeYaml = MihomoDpiBypassPatcher.patch(
             rawYaml = optionsYaml,
             enabled = request.dpiBypassEnabled,
             proxyPort = request.dpiBypassPort ?: DpiBypassDefaults.FALLBACK_PROXY_PORT,
         )
+        val baseRuntimeYaml = if (
+            request.forcedProxyName == null &&
+            preferences.explicitProfile == null &&
+            (preferences.deprioritizeUdpProxies || preferences.preferPort443Only)
+        ) {
+            FilterNetAdaptationPolicy.reorderYamlForConditions(
+                rawYaml = dpiRuntimeYaml,
+                deprioritizeUdpProxies = preferences.deprioritizeUdpProxies,
+                preferPort443Only = preferences.preferPort443Only,
+            )
+        } else {
+            dpiRuntimeYaml
+        }
         val automaticSelections = MihomoSelectionPolicy.desiredSelections(
             request.snapshot.summary,
             request.selectedCountryCode,

@@ -18,6 +18,7 @@ internal object AppSettingsResetter {
         "white_dns_connection_selection",
         "white_dns_connection_test",
         "white_dns_connection_chain",
+        SmartAdaptivePreferenceStore.PREFS_NAME,
     )
 
     fun reset(context: Context) {
